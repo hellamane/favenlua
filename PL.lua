@@ -1,6 +1,6 @@
 -- Prison Life
 -- Made by hellamane 3/16/26 7:52 PM
--- Credits | dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb |
+-- Credits | dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb | favenAI built-in assistant
 
 local DiscordLib = loadstring(game:HttpGet"https://raw.githubusercontent.com/dawid-scripts/UI-Libs/main/discord%20lib.txt")()
 
@@ -11,12 +11,13 @@ local welcomeChan = homeServer:Channel("Welcome")
 
 welcomeChan:Label("Welcome to faven.lua!")
 welcomeChan:Label("Game: Prison Life")
-welcomeChan:Label("Status: Active & Optimized")
-welcomeChan:Label("Enjoy your script session.")
+welcomeChan:Label("Status: Active & AI-Assisted")
+welcomeChan:Label("Created by hellamane | Powered by favenAI")
 
-local toolsServer = win:Server("Tools", "")
-local playerConfigChan = toolsServer:Channel("Player Configurations")
-local targetPlayerChan = toolsServer:Channel("Target Player")
+local playersServer = win:Server("Players", "")
+local playerConfigChan = playersServer:Channel("Player Configurations")
+local targetPlayerChan = playersServer:Channel("Target Player")
+local combatAurasChan = playersServer:Channel("Combat Auras")
 
 local weaponsServer = win:Server("Weapons", "")
 local weaponTeleportsChan = weaponsServer:Channel("Weapons")
@@ -27,8 +28,7 @@ local vehicleServer = win:Server("Vehicle", "")
 local vehicleChannel = vehicleServer:Channel("Vehicle Controls")
 
 local Teleports = win:Server("Teleports", "")
-local tpChannel = Teleports:Channel("Locations")
-local tpMethodsChannel = Teleports:Channel("Methods & Spawn")
+local tpChannel = Teleports:Channel("Locations & Methods")
 
 local settingsServer = win:Server("Settings", "")
 local settingsChannel = settingsServer:Channel("Settings & Misc")
@@ -41,14 +41,13 @@ local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local MarketplaceService = game:GetService("MarketplaceService")
+local Lighting = game:GetService("Lighting")
 
 local GunRemotes = ReplicatedStorage:FindFirstChild("GunRemotes")
 local ShootEvent = GunRemotes and GunRemotes:FindFirstChild("ShootEvent")
-
-local VirtualInputService = nil
-pcall(function()
-    VirtualInputService = game:GetService("VirtualInputService")
-end)
+local RemotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
+local InteractWithItem = RemotesFolder and RemotesFolder:FindFirstChild("InteractWithItem")
+local MeleeEvent = ReplicatedStorage:FindFirstChild("meleeEvent")
 
 local function sendBadgeNotification(title, text)
     pcall(function()
@@ -60,11 +59,248 @@ local function sendBadgeNotification(title, text)
     end)
 end
 
+-- favenAI: Built-in Diagnostic & Runtime Assistant
+local favenAI = {
+    Name = "favenAI",
+    Father = "hellamane",
+    Logs = {},
+    MaxLogs = 75,
+    LastWarnTime = {}
+}
+
+function favenAI:Log(level, message, notify, throttleKey)
+    local now = tick()
+    if throttleKey then
+        local last = self.LastWarnTime[throttleKey]
+        if last and now - last < 4 then
+            return
+        end
+        self.LastWarnTime[throttleKey] = now
+    end
+
+    local entry = string.format("[%s][%s] %s", os.date("%X"), level, tostring(message))
+    table.insert(self.Logs, entry)
+    if #self.Logs > self.MaxLogs then
+        table.remove(self.Logs, 1)
+    end
+
+    if level == "ERROR" then
+        warn(entry)
+    else
+        print(entry)
+    end
+
+    if notify then
+        sendBadgeNotification(self.Name, tostring(message))
+    end
+end
+
+function favenAI:Try(context, fn, notifyOnError, throttleKey)
+    local ok, err = pcall(fn)
+    if not ok then
+        self:Log("ERROR", context .. " -> " .. tostring(err), notifyOnError ~= false, throttleKey)
+        return false, err
+    end
+    return true, nil
+end
+
+function favenAI:InspectTool(tool)
+    if not tool or not tool:IsA("Tool") then
+        self:Log("WARN", "Inspect skipped: Equip a Tool first.", true, "no_tool_inspect")
+        return nil
+    end
+
+    local report = {
+        Name = tool.Name,
+        AmmoValues = {},
+        Modules = {},
+        Remotes = {}
+    }
+
+    for _, desc in ipairs(tool:GetDescendants()) do
+        if desc:IsA("IntValue") or desc:IsA("NumberValue") then
+            local lname = desc.Name:lower()
+            if lname:find("ammo") or lname:find("clip") or lname:find("mag") or lname:find("reload") then
+                table.insert(report.AmmoValues, desc)
+            end
+        elseif desc:IsA("ModuleScript") then
+            table.insert(report.Modules, desc)
+        elseif desc:IsA("RemoteEvent") or desc:IsA("RemoteFunction") then
+            table.insert(report.Remotes, desc)
+        end
+    end
+
+    self:Log(
+        "INFO",
+        string.format(
+            "Tool '%s': %d ammo values, %d modules, %d remotes",
+            report.Name,
+            #report.AmmoValues,
+            #report.Modules,
+            #report.Remotes
+        ),
+        true
+    )
+
+    return report
+end
+
+function favenAI:SmartInstantReload(char)
+    if not char then
+        self:Log("WARN", "Instant Reload skipped: Character missing.", true, "no_char_reload")
+        return
+    end
+
+    local tools = {}
+    for _, item in ipairs(char:GetChildren()) do
+        if item:IsA("Tool") then
+            table.insert(tools, item)
+        end
+    end
+
+    if #tools == 0 then
+        self:Log("WARN", "Instant Reload: Hold a weapon tool first.", true, "no_tool_reload")
+        return
+    end
+
+    for _, tool in ipairs(tools) do
+        local info = self:InspectTool(tool)
+        local actionsTaken = 0
+
+        if info then
+            for _, valObj in ipairs(info.AmmoValues) do
+                self:Try("SetValue:" .. valObj.Name, function()
+                    valObj.Value = 999
+                    actionsTaken += 1
+                end, false)
+            end
+
+            for _, modScript in ipairs(info.Modules) do
+                self:Try("RequireModule:" .. modScript.Name, function()
+                    local modData = require(modScript)
+                    if type(modData) == "table" then
+                        for k, v in pairs(modData) do
+                            local kl = tostring(k):lower()
+                            if type(v) == "number" then
+                                if kl:find("reloadtime") or kl:find("reload") then
+                                    modData[k] = 0.01
+                                    actionsTaken += 1
+                                elseif kl:find("firerate") or kl:find("cooldown") then
+                                    modData[k] = math.min(v, 0.05)
+                                    actionsTaken += 1
+                                end
+                            end
+                        end
+                    end
+                end, false)
+            end
+
+            for _, rem in ipairs(info.Remotes) do
+                local rl = rem.Name:lower()
+                if rl:find("reload") then
+                    self:Try("FireRemote:" .. rem.Name, function()
+                        if rem:IsA("RemoteEvent") then
+                            rem:FireServer()
+                            actionsTaken += 1
+                        elseif rem:IsA("RemoteFunction") then
+                            rem:InvokeServer()
+                            actionsTaken += 1
+                        end
+                    end, true)
+                end
+            end
+        end
+
+        if actionsTaken == 0 then
+            self:Log(
+                "ERROR",
+                string.format("'%s' had no writable ammo values, reload modules, or reload remotes (likely server-locked).", tool.Name),
+                true,
+                "locked_" .. tool.Name
+            )
+        else
+            self:Log("OK", string.format("Applied %d reload/stat actions to '%s'.", actionsTaken, tool.Name), true)
+        end
+    end
+end
+
+function favenAI:PrintDiagnostics()
+    print("=== favenAI Diagnostic Report (Father: " .. self.Father .. ") ===")
+    if #self.Logs == 0 then
+        print("No logs recorded yet.")
+        sendBadgeNotification(self.Name, "No logs recorded yet.")
+        return
+    end
+    for _, line in ipairs(self.Logs) do
+        print(line)
+    end
+    sendBadgeNotification(self.Name, "Printed " .. #self.Logs .. " logs to console.")
+end
+
+favenAI:Log("OK", "favenAI initialized. Ready to assist.", false)
+
 local function ownsGamePass(passId)
-    local success, result = pcall(function()
+    local ok, result = favenAI:Try("GamePassCheck:" .. tostring(passId), function()
         return MarketplaceService:UserOwnsGamePassAsync(LocalPlayer.UserId, passId)
-    end)
-    return success and result
+    end, false)
+    return ok and result or false
+end
+
+local function triggerInteract(partOrChar)
+    if not partOrChar then
+        favenAI:Log("WARN", "Interact skipped: target part/character nil.", false, "interact_nil")
+        return
+    end
+    favenAI:Try("InteractWithItem", function()
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local interactRemote = InteractWithItem or (remotes and remotes:FindFirstChild("InteractWithItem"))
+        if not interactRemote then
+            error("InteractWithItem remote not found in ReplicatedStorage.Remotes")
+        end
+        if interactRemote:IsA("RemoteFunction") then
+            interactRemote:InvokeServer(partOrChar)
+        elseif interactRemote:IsA("RemoteEvent") then
+            interactRemote:FireServer(partOrChar)
+        end
+    end, false, "interact_err")
+end
+
+local function fireWeaponAtPart(char, targetPart)
+    if not char or not targetPart then return end
+
+    local shotgunTool, rifleTool
+    for _, tool in ipairs(char:GetChildren()) do
+        if tool:IsA("Tool") then
+            local name = tool.Name:lower()
+            if not (name:find("taser") or name:find("arrest") or name:find("handcuff") or name:find("keycard") or name:find("card") or name:find("donut") or name:find("hammer") or name:find("lunch")) then
+                if name:find("remington") then
+                    shotgunTool = tool
+                elseif name:find("ak") or name:find("m4") or name:find("fal") or name:find("m700") or name:find("mp5") then
+                    if not rifleTool then rifleTool = tool end
+                end
+            end
+        end
+    end
+
+    local chosenTool = shotgunTool or rifleTool
+    if chosenTool then
+        chosenTool.Parent = char
+        local fireEvent = chosenTool:FindFirstChild("FireEvent") or (chosenTool:FindFirstChild("Handle") and chosenTool.Handle:FindFirstChild("FireEvent"))
+        favenAI:Try("FireWeapon:" .. chosenTool.Name, function()
+            if fireEvent and fireEvent:IsA("RemoteEvent") then
+                fireEvent:FireServer(targetPart.Position, targetPart)
+            elseif ShootEvent and ShootEvent:IsA("RemoteEvent") then
+                ShootEvent:FireServer({
+                    {
+                        p = targetPart.Position,
+                        rayon = targetPart.Position,
+                        hit = targetPart,
+                        distance = 0
+                    }
+                })
+            end
+        end, false, "weapon_fire_err")
+    end
 end
 
 local HitboxEnabled = false
@@ -157,7 +393,7 @@ toggleSound.Volume = 1
 toggleSound.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
 local function IsValidTarget(plr, filterTeam)
-    if not plr or plr == LocalPlayer or not plr.Character then return end
+    if not plr or plr == LocalPlayer or not plr.Character then return false end
     local hum = plr.Character:FindFirstChild("Humanoid")
     local head = plr.Character:FindFirstChild("Head")
     if not hum or not head or hum.Health <= 0 then return false end
@@ -240,6 +476,7 @@ end)
 
 local currentWS = 24
 local currentJP = 35
+local autoRespawnEnabled = false
 
 local wsMin, wsMax = 16, 33
 local jpMin, jpMax = 24, 100
@@ -247,6 +484,7 @@ local jpMin, jpMax = 24, 100
 playerConfigChan:Textbox("Walk Speed", "Enter a value between 16 and 33", true, function(text)
     local num = tonumber(text)
     if not num or num < wsMin or num > wsMax then
+        favenAI:Log("WARN", "Walk Speed out of range (" .. wsMin .. "-" .. wsMax .. ").", true, "ws_range")
         return
     end
     currentWS = num
@@ -257,6 +495,7 @@ playerConfigChan:Seperator()
 playerConfigChan:Textbox("Jump Power", "Enter a value between 24 and 100", true, function(text)
     local num = tonumber(text)
     if not num or num < jpMin or num > jpMax then
+        favenAI:Log("WARN", "Jump Power out of range (" .. jpMin .. "-" .. jpMax .. ").", true, "jp_range")
         return
     end
     currentJP = num
@@ -517,12 +756,25 @@ end)
 
 playerConfigChan:Seperator()
 
+playerConfigChan:Toggle("Auto Respawn", false, function(state)
+    autoRespawnEnabled = state
+end)
+
+playerConfigChan:Seperator()
+
 RunService.Heartbeat:Connect(function()
     local char = LocalPlayer.Character
     if not char then return end
 
     local hum = char:FindFirstChildWhichIsA("Humanoid")
     if not hum then return end
+
+    if hum.Health <= 0 and autoRespawnEnabled then
+        favenAI:Try("AutoRespawn", function()
+            LocalPlayer:LoadCharacter()
+        end, false, "respawn_err")
+        return
+    end
 
     hum.WalkSpeed = currentWS
     hum.JumpPower = currentJP
@@ -535,7 +787,19 @@ local autoKillEnabled = false
 local autoArrestEnabled = false
 local autoResetEnabled = false
 local originalPositionBeforeTarget = nil
-local isExecutingTargetAction = nil
+local isExecutingTargetAction = false
+local lastMeleeFire = 0
+local lastInteractInvoke = 0
+
+local fistAuraEnabled = false
+local arrestAuraEnabled = false
+local lastFistAuraFire = 0
+local lastArrestAuraInvoke = 0
+
+local selectedWeapon = nil
+local weaponCoolingDown = false
+local weaponCoolDownTimer = 0
+local autoGrabWeaponsEnabled = false
 
 local playerNames = {}
 for _, p in ipairs(Players:GetPlayers()) do
@@ -588,6 +852,7 @@ targetPlayerChan:Seperator()
 
 targetPlayerChan:Toggle("Auto Fist", false, function(state)
     autoFistEnabled = state
+    lastMeleeFire = 0
 end)
 
 targetPlayerChan:Seperator()
@@ -600,12 +865,25 @@ targetPlayerChan:Seperator()
 
 targetPlayerChan:Toggle("Auto Arrest", false, function(state)
     autoArrestEnabled = state
+    lastInteractInvoke = 0
 end)
 
 targetPlayerChan:Seperator()
 
 targetPlayerChan:Toggle("Auto Reset", false, function(state)
     autoResetEnabled = state
+end)
+
+combatAurasChan:Toggle("Fist Aura", false, function(state)
+    fistAuraEnabled = state
+    lastFistAuraFire = 0
+end)
+
+combatAurasChan:Seperator()
+
+combatAurasChan:Toggle("Arrest Aura", false, function(state)
+    arrestAuraEnabled = state
+    lastArrestAuraInvoke = 0
 end)
 
 local function hasGunInBackpackOrChar()
@@ -660,6 +938,8 @@ local function fixCharacterState()
 end
 
 local function grabGunAtPosition(targetPos)
+    if weaponCoolingDown then return end
+
     local char = LocalPlayer.Character
     if not char then return end
     local hrp = char:FindFirstChild("HumanoidRootPart")
@@ -676,7 +956,7 @@ local function grabGunAtPosition(targetPos)
         hum.AutoRotate = false
     end
 
-    pcall(function()
+    favenAI:Try("GrabGunTween", function()
         local tweenInfo = TweenInfo.new(0.04, Enum.EasingStyle.Linear)
         local tweenTo = TweenService:Create(hrp, tweenInfo, {CFrame = CFrame.new(targetPos)})
         tweenTo:Play()
@@ -687,7 +967,7 @@ local function grabGunAtPosition(targetPos)
         local tweenBack = TweenService:Create(hrp, tweenInfo, {CFrame = originalCF})
         tweenBack:Play()
         tweenBack.Completed:Wait()
-    end)
+    end, false, "grab_gun_err")
 
     fixCharacterState()
 
@@ -734,78 +1014,95 @@ local function getBestWeapon()
     grabGunAtPosition(targetPos)
 end
 
-local function canTargetPlayer(targetPlr)
-    if not LocalPlayer.Team or not targetPlr.Team then return true end
-    local localTeam = LocalPlayer.Team.Name
-    local targetTeam = targetPlr.Team.Name
-    
-    if localTeam == "Guards" and targetTeam == "Inmates" then
-        local hasWeapon = false
-        if targetPlr.Character then
-            for _, item in ipairs(targetPlr.Character:GetChildren()) do
-                if item:IsA("Tool") then
-                    local lname = item.Name:lower()
-                    if not lname:find("keycard") and not lname:find("card") and not lname:find("donut") and not lname:find("hammer") and not lname:find("taser") then
-                        hasWeapon = true
-                    end
+local function equipArrestTool(char)
+    if not char then return end
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, item in ipairs(backpack:GetChildren()) do
+            if item:IsA("Tool") then
+                local lname = item.Name:lower()
+                if lname:find("arrest") or lname:find("handcuff") or lname:find("cuff") then
+                    item.Parent = char
                 end
             end
-        end
-        local backpack = targetPlr:FindFirstChild("Backpack")
-        if backpack then
-            for _, item in ipairs(backpack:GetChildren()) do
-                if item:IsA("Tool") then
-                    local lname = item.Name:lower()
-                    if not lname:find("keycard") and not lname:find("card") and not lname:find("donut") and not lname:find("hammer") and not lname:find("taser") then
-                        hasWeapon = true
-                    end
-                end
-            end
-        end
-        
-        if lastAttacker == targetPlr or hasWeapon then
-            return true
-        else
-            return false
         end
     end
-    return true
+end
+
+local function resetTargetState(char)
+    if isExecutingTargetAction and originalPositionBeforeTarget and char and char:FindFirstChild("HumanoidRootPart") then
+        char.HumanoidRootPart.CFrame = originalPositionBeforeTarget
+        fixCharacterState()
+    end
+    isExecutingTargetAction = false
 end
 
 RunService.Heartbeat:Connect(function()
-    if not playerConfigEnabled then 
-        if isExecutingTargetAction and originalPositionBeforeTarget then
-            local char = LocalPlayer.Character
-            if char and char:FindFirstChild("HumanoidRootPart") then
-                char.HumanoidRootPart.CFrame = originalPositionBeforeTarget
-                fixCharacterState()
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local now = tick()
+
+    if char and hrp and hum and hum.Health > 0 then
+        if fistAuraEnabled and now - lastFistAuraFire >= 0.08 then
+            local remote = MeleeEvent or ReplicatedStorage:FindFirstChild("meleeEvent")
+            if remote and remote:IsA("RemoteEvent") then
+                local hitAny = false
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    if plr ~= LocalPlayer and plr.Character then
+                        local pHum = plr.Character:FindFirstChildOfClass("Humanoid")
+                        local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                        local sameTeam = LocalPlayer.Team and plr.Team and LocalPlayer.Team == plr.Team
+                        if pHum and pHum.Health > 0 and pHrp and not sameTeam and (pHrp.Position - hrp.Position).Magnitude <= 16 then
+                            favenAI:Try("FistAura:" .. plr.Name, function()
+                                remote:FireServer(plr, 1, 1)
+                            end, false, "fist_aura_err")
+                            hitAny = true
+                        end
+                    end
+                end
+                if hitAny then
+                    lastFistAuraFire = now
+                end
+            else
+                favenAI:Log("WARN", "Fist Aura: meleeEvent missing.", false, "no_melee")
             end
-            isExecutingTargetAction = false
         end
-        return 
+
+        if arrestAuraEnabled and now - lastArrestAuraInvoke >= 0.15 then
+            equipArrestTool(char)
+            local closestPlr, closestDist = nil, 16
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= LocalPlayer and plr.Character then
+                    local pHum = plr.Character:FindFirstChildOfClass("Humanoid")
+                    local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                    local isGuard = plr.Team and plr.Team.Name == "Guards"
+                    if pHum and pHum.Health > 0 and pHrp and not isGuard then
+                        local dist = (pHrp.Position - hrp.Position).Magnitude
+                        if dist <= closestDist then
+                            closestDist = dist
+                            closestPlr = plr
+                        end
+                    end
+                end
+            end
+
+            if closestPlr and closestPlr.Character then
+                lastArrestAuraInvoke = now
+                local pChar = closestPlr.Character
+                local pPart = pChar:FindFirstChild("Torso") or pChar:FindFirstChild("UpperTorso") or pChar:FindFirstChild("Head") or pChar:FindFirstChild("HumanoidRootPart")
+                triggerInteract(pPart or pChar)
+            end
+        end
     end
 
-    if not selectedTargetPlayer or not selectedTargetPlayer.Parent or not selectedTargetPlayer.Character then 
-        if isExecutingTargetAction and originalPositionBeforeTarget then
-            local char = LocalPlayer.Character
-            if char and char:FindFirstChild("HumanoidRootPart") then
-                char.HumanoidRootPart.CFrame = originalPositionBeforeTarget
-                fixCharacterState()
-            end
-            isExecutingTargetAction = false
-        end
-        return 
+    if not playerConfigEnabled then
+        resetTargetState(char)
+        return
     end
-    
-    if not canTargetPlayer(selectedTargetPlayer) then
-        if isExecutingTargetAction and originalPositionBeforeTarget then
-            local char = LocalPlayer.Character
-            if char and char:FindFirstChild("HumanoidRootPart") then
-                char.HumanoidRootPart.CFrame = originalPositionBeforeTarget
-                fixCharacterState()
-            end
-            isExecutingTargetAction = false
-        end
+
+    if not selectedTargetPlayer or not selectedTargetPlayer.Parent or not selectedTargetPlayer.Character then
+        resetTargetState(char)
         return
     end
 
@@ -813,31 +1110,17 @@ RunService.Heartbeat:Connect(function()
     local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
     local targetHrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
     local targetTorso = targetChar and (targetChar:FindFirstChild("Torso") or targetChar:FindFirstChild("UpperTorso") or targetHrp)
+    local targetHead = targetChar and targetChar:FindFirstChild("Head")
 
-    if not targetHum or not targetHrp or not targetTorso or targetHum.Health <= 0 then 
-        if autoResetEnabled then
-            local char = LocalPlayer.Character
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            if hum and hum.Health > 0 then
-                hum.Health = 0
-            end
+    if not targetHum or not targetHrp or not targetTorso or targetHum.Health <= 0 then
+        if autoResetEnabled and hum and hum.Health > 0 then
+            hum.Health = 0
         end
-        if isExecutingTargetAction and originalPositionBeforeTarget then
-            local char = LocalPlayer.Character
-            if char and char:FindFirstChild("HumanoidRootPart") then
-                char.HumanoidRootPart.CFrame = originalPositionBeforeTarget
-                fixCharacterState()
-            end
-            isExecutingTargetAction = false
-        end
-        return 
+        resetTargetState(char)
+        return
     end
 
-    local char = LocalPlayer.Character
-    if not char then return end
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hrp or not hum or hum.Health <= 0 then return end
+    if not char or not hrp or not hum or hum.Health <= 0 then return end
 
     if not isExecutingTargetAction then
         originalPositionBeforeTarget = hrp.CFrame
@@ -851,30 +1134,24 @@ RunService.Heartbeat:Connect(function()
     hum.PlatformStand = true
     hum.AutoRotate = false
 
-    local safeOffset = HitboxEnabled and 4 or 2.5
-
     if autoFistEnabled then
-        hrp.CFrame = targetHrp.CFrame * CFrame.new(0, -3.5, 0)
-        pcall(function()
-            hrp.CFrame = CFrame.new(hrp.Position, hrp.Position + Vector3.new(0, 50, 0))
-            if VirtualInputService then
-                VirtualInputService:SendKeyEvent(true, Enum.KeyCode.F, false, game)
-                task.wait(0.02)
-                VirtualInputService:SendKeyEvent(false, Enum.KeyCode.F, false, game)
-            end
-        end)
+        hrp.CFrame = targetHrp.CFrame
+        if now - lastMeleeFire >= 0.1 then
+            lastMeleeFire = now
+            favenAI:Try("AutoFist:" .. selectedTargetPlayer.Name, function()
+                local remote = MeleeEvent or ReplicatedStorage:FindFirstChild("meleeEvent")
+                if not remote or not remote:IsA("RemoteEvent") then
+                    error("meleeEvent RemoteEvent missing")
+                end
+                remote:FireServer(selectedTargetPlayer, 1, 1)
+            end, false, "autofist_err")
+        end
     elseif autoKillEnabled then
-        local orbitAngle = tick() * 8
-        local orbitRadius = HitboxEnabled and 6 or 4
-        local offsetX = math.cos(orbitAngle) * orbitRadius
-        local offsetZ = math.sin(orbitAngle) * orbitRadius
-        hrp.CFrame = CFrame.new(targetHrp.Position + Vector3.new(offsetX, 0, offsetZ), targetHrp.Position)
-
-        workspace.CurrentCamera.CFrame = CFrame.new(workspace.CurrentCamera.CFrame.Position, targetHrp.Position)
+        local behindCF = targetHrp.CFrame * CFrame.new(0, 0, 2)
+        hrp.CFrame = CFrame.new(behindCF.Position, targetHrp.Position)
 
         if not hasGunInBackpackOrChar() then
             getBestWeapon()
-            task.wait(0.1)
         end
 
         local backpack = LocalPlayer:FindFirstChild("Backpack")
@@ -889,74 +1166,23 @@ RunService.Heartbeat:Connect(function()
             end
         end
 
-        pcall(function()
-            local shotgunTool, rifleTool
-            for _, tool in ipairs(char:GetChildren()) do
-                if tool:IsA("Tool") then
-                    local name = tool.Name:lower()
-                    if not (name:find("taser") or name:find("arrest") or name:find("handcuff") or name:find("keycard") or name:find("card") or name:find("donut") or name:find("hammer") or name:find("lunch")) then
-                        if name:find("remington") then
-                            shotgunTool = tool
-                        elseif name:find("ak") or name:find("m4") or name:find("fal") or name:find("m700") or name:find("mp5") then
-                            if not rifleTool then rifleTool = tool end
-                        end
-                    end
-                end
-            end
-
-            local chosenTool = shotgunTool or rifleTool
-            if chosenTool then
-                chosenTool.Parent = char
-                local fireEvent = chosenTool:FindFirstChild("FireEvent") or (chosenTool:FindFirstChild("Handle") and chosenTool.Handle:FindFirstChild("FireEvent"))
-                if fireEvent and fireEvent:IsA("RemoteEvent") then
-                    fireEvent:FireServer(targetTorso.Position, targetTorso)
-                elseif ShootEvent then
-                    ShootEvent:FireServer({
-                        {
-                            p = targetTorso.Position,
-                            rayon = targetTorso.Position,
-                            hit = targetTorso,
-                            distance = 0
-                        }
-                    })
-                end
-            end
-            mouse1press()
-            task.wait(0.05)
-            mouse1release()
-        end)
+        fireWeaponAtPart(char, targetTorso)
     elseif autoArrestEnabled then
-        hrp.CFrame = targetHrp.CFrame * CFrame.new(0, -3.5, 0)
+        local behindCF = targetHrp.CFrame * CFrame.new(0, 0, 2)
+        hrp.CFrame = CFrame.new(behindCF.Position, targetHrp.Position)
+        equipArrestTool(char)
 
-        local backpack = LocalPlayer:FindFirstChild("Backpack")
-        if backpack then
-            for _, item in ipairs(backpack:GetChildren()) do
-                if item:IsA("Tool") and (item.Name:lower():find("arrest") or item.Name:lower():find("handcuff")) then
-                    item.Parent = char
-                end
-            end
+        if now - lastInteractInvoke >= 0.15 then
+            lastInteractInvoke = now
+            triggerInteract(targetTorso or targetHead or targetHrp)
         end
-
-        pcall(function()
-            for _, tool in ipairs(char:GetChildren()) do
-                if tool:IsA("Tool") and (tool.Name:lower():find("arrest") or tool.Name:lower():find("handcuff")) then
-                    local handle = tool:FindFirstChild("Handle")
-                    if handle and firetouchinterest then
-                        firetouchinterest(handle, targetTorso, 0)
-                        firetouchinterest(handle, targetTorso, 1)
-                    end
-                end
-            end
-        end)
     end
 
     if targetHum.Health <= 0 then
         if autoResetEnabled then
             hum.Health = 0
-        else
-            if originalPositionBeforeTarget then
-                hrp.CFrame = originalPositionBeforeTarget
-            end
+        elseif originalPositionBeforeTarget then
+            hrp.CFrame = originalPositionBeforeTarget
         end
         fixCharacterState()
         isExecutingTargetAction = false
@@ -1021,13 +1247,14 @@ local function sFLY(vfly)
                     humanoid.PlatformStand = true
                 end
 
-                if CONTROL.L + CONTROL.R ~= 0 or CONTROL.F + CONTROL.B ~= 0 or CONTROL.Q + CONTROL.E ~= 0 then
+                local hasInput = ((CONTROL.L + CONTROL.R) ~= 0) or ((CONTROL.F + CONTROL.B) ~= 0) or ((CONTROL.Q + CONTROL.E) ~= 0)
+                if hasInput then
                     SPEED = 50 * vehicleflyspeed
                 else
                     SPEED = 0
                 end
 
-                if CONTROL.L + CONTROL.R ~= 0 or CONTROL.F + CONTROL.B ~= 0 or CONTROL.Q + CONTROL.E ~= 0 then
+                if hasInput then
                     BV.Velocity = (((camera.CFrame.LookVector * (CONTROL.F + CONTROL.B)) + 
                                   ((camera.CFrame * CFrame.new(CONTROL.L + CONTROL.R, 0, 0).p) - camera.CFrame.p)) * SPEED) + 
                                   (Vector3.new(0, 1, 0) * (CONTROL.Q + CONTROL.E) * SPEED)
@@ -1105,6 +1332,18 @@ vehicleChannel:Toggle("Vehicle Fly", false, function(bool)
         NOFLY()
         task.wait()
         sFLY(true)
+    else
+        NOFLY()
+    end
+end)
+
+vehicleChannel:Seperator()
+
+vehicleChannel:Toggle("Character Fly", false, function(bool)
+    if bool then
+        NOFLY()
+        task.wait()
+        sFLY(false)
     else
         NOFLY()
     end
@@ -1205,6 +1444,27 @@ local teleportList = {
     ["Neutral Spawn"] = CFrame.new(868, 40, 2342)
 }
 
+local teleportOptions = {
+    "Town Store",
+    "Secret Highway Room",
+    "Cells",
+    "Guard Room",
+    "Waiting Room",
+    "Waiting Room 2",
+    "Cafeteria",
+    "Cafeteria Inside",
+    "Yard",
+    "Yard Tower",
+    "Roof",
+    "Crim Base",
+    "Secret Room",
+    "Sniper Tower",
+    "Sewer",
+    "Sewer 2",
+    "Neutral Spawn"
+}
+
+local selectedTeleportLocation = teleportOptions[1]
 local globalTeleportMethod = "CFrame"
 local isCoolingDown = false
 local coolDownTimer = 0
@@ -1220,7 +1480,7 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 end)
 
 local function executeTeleport(cf)
-    if isCoolingDown then return end
+    if not cf or isCoolingDown then return end
 
     local char = LocalPlayer.Character
     if not char then return end
@@ -1229,8 +1489,6 @@ local function executeTeleport(cf)
     if not hrp then return end
 
     local hum = char:FindFirstChildOfClass("Humanoid")
-    local originalPlatformStand = hum and hum.PlatformStand or false
-    local originalAutoRotate = hum and hum.AutoRotate or true
     if hum then
         hum.Sit = false
         hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
@@ -1243,12 +1501,12 @@ local function executeTeleport(cf)
         hrp.CFrame = cf + Vector3.new(0, 3, 0)
         fixCharacterState()
     elseif globalTeleportMethod == "Tween" then
-        pcall(function()
+        favenAI:Try("TeleportTween", function()
             local tweenInfo = TweenInfo.new(0.05, Enum.EasingStyle.Linear)
             local tweenTo = TweenService:Create(hrp, tweenInfo, {CFrame = cf + Vector3.new(0, 3, 0)})
             tweenTo:Play()
             tweenTo.Completed:Wait()
-        end)
+        end, false, "tp_tween_err")
         fixCharacterState()
     end
 
@@ -1264,31 +1522,45 @@ local function executeTeleport(cf)
     end)
 end
 
-tpMethodsChannel:Button("Method: CFrame (Instant)", function()
-    globalTeleportMethod = "CFrame"
-    sendBadgeNotification("faven.lua", "Teleport Method set to CFrame")
+local tpDropdown = tpChannel:Dropdown("Select Location", teleportOptions, function(choice)
+    selectedTeleportLocation = choice
 end)
 
-tpMethodsChannel:Seperator()
+tpChannel:Seperator()
 
-tpMethodsChannel:Button("Method: Tween (Smooth)", function()
-    globalTeleportMethod = "Tween"
-    sendBadgeNotification("faven.lua", "Teleport Method set to Tween")
-end)
-
-tpMethodsChannel:Seperator()
-
-tpMethodsChannel:Button("Set Spawn Point", function()
-    local char = LocalPlayer.Character
-    if char and char:FindFirstChild("HumanoidRootPart") then
-        customSpawnCF = char.HumanoidRootPart.CFrame
-        sendBadgeNotification("faven.lua", "Custom spawn point saved!")
+tpChannel:Button("Teleport to Location", function()
+    if selectedTeleportLocation and teleportList[selectedTeleportLocation] then
+        executeTeleport(teleportList[selectedTeleportLocation])
     end
 end)
 
-tpMethodsChannel:Seperator()
+tpChannel:Seperator()
 
-tpMethodsChannel:Button("Add Custom CFrame Point", function()
+tpChannel:Button("Method: CFrame (Instant)", function()
+    globalTeleportMethod = "CFrame"
+
+end)
+
+tpChannel:Seperator()
+
+tpChannel:Button("Method: Tween (Smooth)", function()
+    globalTeleportMethod = "Tween"
+
+end)
+
+tpChannel:Seperator()
+
+tpChannel:Button("Set Spawn Point", function()
+    local char = LocalPlayer.Character
+    if char and char:FindFirstChild("HumanoidRootPart") then
+        customSpawnCF = char.HumanoidRootPart.CFrame
+
+    end
+end)
+
+tpChannel:Seperator()
+
+tpChannel:Button("Add Custom CFrame Point", function()
     local char = LocalPlayer.Character
     if not char then return end
 
@@ -1297,47 +1569,15 @@ tpMethodsChannel:Button("Add Custom CFrame Point", function()
 
     local name = "Custom_" .. tostring(math.random(1000, 9999))
     teleportList[name] = hrp.CFrame
-    
-    tpChannel:Button(name, function()
-        executeTeleport(teleportList[name])
-    end)
-    tpChannel:Seperator()
-    sendBadgeNotification("faven.lua", "Added custom location: " .. name)
-end)
+    table.insert(teleportOptions, name)
+    selectedTeleportLocation = name
 
-tpChannel:Button("Town Store", function() executeTeleport(teleportList["Town Store"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Secret Highway Room", function() executeTeleport(teleportList["Secret Highway Room"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Cells", function() executeTeleport(teleportList["Cells"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Guard Room", function() executeTeleport(teleportList["Guard Room"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Waiting Room", function() executeTeleport(teleportList["Waiting Room"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Waiting Room 2", function() executeTeleport(teleportList["Waiting Room 2"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Cafeteria", function() executeTeleport(teleportList["Cafeteria"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Cafeteria Inside", function() executeTeleport(teleportList["Cafeteria Inside"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Yard", function() executeTeleport(teleportList["Yard"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Yard Tower", function() executeTeleport(teleportList["Yard Tower"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Roof", function() executeTeleport(teleportList["Roof"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Crim Base", function() executeTeleport(teleportList["Crim Base"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Secret Room", function() executeTeleport(teleportList["Secret Room"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Sniper Tower", function() executeTeleport(teleportList["Sniper Tower"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Sewer", function() executeTeleport(teleportList["Sewer"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Sewer 2", function() executeTeleport(teleportList["Sewer 2"]) end)
-tpChannel:Seperator()
-tpChannel:Button("Neutral Spawn", function() executeTeleport(teleportList["Neutral Spawn"]) end)
+    pcall(function()
+        tpDropdown:Add(name)
+    end)
+
+
+end)
 
 local weaponLocations = {
     ["MP5 Guards"] = Vector3.new(813, 97, 2229),
@@ -1354,11 +1594,6 @@ local weaponNames = {}
 for name in pairs(weaponLocations) do
     table.insert(weaponNames, name)
 end
-
-local selectedWeapon = nil
-local weaponCoolingDown = false
-local weaponCoolDownTimer = 0
-local autoGrabWeaponsEnabled = false
 
 weaponTeleportsChan:Dropdown(
     "Pick A Weapon",
@@ -1400,7 +1635,7 @@ weaponTeleportsChan:Button("Grab Guns", function()
         hum.AutoRotate = false
     end
 
-    pcall(function()
+    favenAI:Try("GrabSelectedGun", function()
         local tweenInfo = TweenInfo.new(0.04, Enum.EasingStyle.Linear)
         local tweenTo = TweenService:Create(hrp, tweenInfo, {CFrame = CFrame.new(targetPos)})
         tweenTo:Play()
@@ -1411,7 +1646,7 @@ weaponTeleportsChan:Button("Grab Guns", function()
         local tweenBack = TweenService:Create(hrp, tweenInfo, {CFrame = originalCF})
         tweenBack:Play()
         tweenBack.Completed:Wait()
-    end)
+    end, false, "grab_sel_err")
 
     fixCharacterState()
 
@@ -1463,7 +1698,6 @@ RunService.Heartbeat:Connect(function()
         hum.AutoRotate = false
     end
 
-    -- Grab first weapon
     pcall(function()
         local t1 = TweenService:Create(hrp, TweenInfo.new(0.04, Enum.EasingStyle.Linear), {CFrame = CFrame.new(pos1)})
         t1:Play()
@@ -1475,7 +1709,6 @@ RunService.Heartbeat:Connect(function()
         task.wait(0.1)
     end
 
-    -- Grab second weapon with 2-second cooldown wait (hovering 5 studs under)
     if pos2 then
         pcall(function()
             local waitPos = pos2 - Vector3.new(0, 5, 0)
@@ -1494,7 +1727,6 @@ RunService.Heartbeat:Connect(function()
         task.wait(0.2)
     end
 
-    -- Return to original position
     pcall(function()
         local tBack = TweenService:Create(hrp, TweenInfo.new(0.04, Enum.EasingStyle.Linear), {CFrame = originalCF})
         tBack:Play()
@@ -1523,7 +1755,7 @@ aimSettingsChannel:Textbox(
         local keyName = text:upper()
         if Enum.KeyCode[keyName] then
             aimlockKey = Enum.KeyCode[keyName]
-            sendBadgeNotification("faven.lua", "Keybind changed to " .. keyName)
+
         end
     end
 )
@@ -1536,7 +1768,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
         if aimlockMode ~= "None" then
             Aiming = not Aiming
             toggleSound:Play()
-            sendBadgeNotification("faven.lua", "Aimlock is " .. (Aiming and "On" or "Off"))
+
         end
     end
 end)
@@ -1550,41 +1782,34 @@ end)
 
 RunService.RenderStepped:Connect(function()
     if triggerbotEnabled then
+        local char = LocalPlayer.Character
         local mouse = LocalPlayer:GetMouse()
         local target = mouse.Target
-        if target and target.Parent then
+        if char and target and target.Parent then
             local enemyPlr = Players:GetPlayerFromCharacter(target.Parent)
             if enemyPlr and IsValidTarget(enemyPlr, true) then
-                mouse1press()
-                task.wait(0.05)
-                mouse1release()
+                fireWeaponAtPart(char, target)
             end
         end
     end
 end)
 
 weaponModsChan:Button("Instant Reload", function()
-    local char = LocalPlayer.Character
-    if not char then return end
-    
-    for _, tool in ipairs(char:GetChildren()) do
-        if tool:IsA("Tool") then
+    favenAI:SmartInstantReload(LocalPlayer.Character)
+end)
 
-            for _, v in ipairs(tool:GetDescendants()) do
-                if v:IsA("IntValue") or v:IsA("NumberValue") then
-                    local vName = v.Name:lower()
-                    if vName:find("ammo") or vName:find("clip") then
-                        v.Value = 999
-                    end
-                end
-            end
-            
-            local reloadEvent = tool:FindFirstChild("ReloadEvent") or tool:FindFirstChild("Reload")
-            if reloadEvent and reloadEvent:IsA("RemoteEvent") then
-                reloadEvent:FireServer()
-            end
-        end
-    end
+weaponModsChan:Seperator()
+
+weaponModsChan:Button("Inspect Equipped Weapon", function()
+    local char = LocalPlayer.Character
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    favenAI:InspectTool(tool)
+end)
+
+weaponModsChan:Seperator()
+
+weaponModsChan:Button("Print Error Log", function()
+    favenAI:PrintDiagnostics()
 end)
 
 weaponModsChan:Seperator()
@@ -1656,7 +1881,6 @@ settingsChannel:Toggle(
         if bool then
             if fullbrightLoop then fullbrightLoop:Disconnect() end
             fullbrightLoop = RunService.RenderStepped:Connect(function()
-                local Lighting = game:GetService("Lighting")
                 Lighting.Brightness = 2
                 Lighting.ClockTime = 14
                 Lighting.FogEnd = 100000
@@ -1677,8 +1901,7 @@ settingsChannel:Seperator()
 settingsChannel:Button(
     "Boost FPS",
     function()
-        pcall(function()
-            local Lighting = game:GetService("Lighting")
+        favenAI:Try("BoostFPS", function()
             local Terrain = workspace:FindFirstChildOfClass("Terrain")
 
             for _, obj in ipairs(workspace:GetDescendants()) do
@@ -1693,7 +1916,7 @@ settingsChannel:Button(
             for _, obj in ipairs(workspace:GetDescendants()) do
                 if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Fire") or obj:IsA("Smoke") then
                     obj.Enabled = false
-                    end
+                end
             end
 
             Lighting.GlobalShadows = false
@@ -1705,6 +1928,26 @@ settingsChannel:Button(
                 Terrain.WaterWaveSpeed = 0
                 Terrain.WaterTransparency = 1
             end
-        end)
+        end, true, "fps_err")
+    end
+)
+
+settingsChannel:Seperator()
+
+settingsChannel:Button(
+    "Reset Lighting",
+    function()
+        if fullbrightLoop then
+            fullbrightLoop:Disconnect()
+            fullbrightLoop = nil
+        end
+        favenAI:Try("ResetLighting", function()
+            Lighting.Brightness = 1
+            Lighting.ClockTime = 12
+            Lighting.FogEnd = 10000
+            Lighting.GlobalShadows = true
+            Lighting.OutdoorAmbient = Color3.fromRGB(140, 140, 140)
+        end, true, "reset_light_err")
+
     end
 )
