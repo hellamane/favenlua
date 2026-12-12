@@ -2,6 +2,7 @@
 -- Made by hellamane 3/16/26 7:52 PM
 -- Credits | dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb | favenAI built-in assistant
 
+
 local DiscordLib = loadstring(game:HttpGet"https://raw.githubusercontent.com/dawid-scripts/UI-Libs/main/discord%20lib.txt")()
 
 local win = DiscordLib:Window("faven.lua")
@@ -26,6 +27,7 @@ local weaponModsChan = weaponsServer:Channel("Weapon Mods")
 
 local vehicleServer = win:Server("Vehicle", "")
 local vehicleChannel = vehicleServer:Channel("Vehicle Controls")
+local flingChan = vehicleServer:Channel("Fling")
 
 local Teleports = win:Server("Teleports", "")
 local tpChannel = Teleports:Channel("Locations & Methods")
@@ -59,7 +61,6 @@ local function sendBadgeNotification(title, text)
     end)
 end
 
--- favenAI: Built-in Diagnostic & Runtime Assistant
 local favenAI = {
     Name = "favenAI",
     Father = "hellamane",
@@ -1424,6 +1425,355 @@ RunService.RenderStepped:Connect(function()
     floatPlatform.CFrame = CFrame.new(targetPart.Position + Vector3.new(0, -3.5 + floatHeightOffset, 0))
 end)
 
+local flingTargetPlayer = nil
+local flingToggleEnabled = false
+local flingPredictionScale = 0.22
+local flingWheelIndex = 4
+local flingTier = 1
+
+local activeFlingConn = nil
+local savedFlingCFrame = nil
+local parkedSafeCFrame = nil
+local isRecoveringCar = false
+local stallTimer = 0
+local pulsePhase = false
+local flingDropdown = nil
+
+local SAFE_PARK_CF = CFrame.new(-915, 95, 2075)
+
+local function getServerPlayerNames()
+    local names = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            table.insert(names, plr.Name)
+        end
+    end
+    return names
+end
+
+local function refreshFlingPlayerList()
+    if not flingDropdown then return end
+    local names = getServerPlayerNames()
+    pcall(function()
+        flingDropdown:Clear()
+        for _, name in ipairs(names) do
+            flingDropdown:Add(name)
+        end
+    end)
+end
+
+local function getFlingCarAndWheel(char)
+    if not char then return nil, nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local seatPart = hum and hum.SeatPart
+    local carContainer = workspace:FindFirstChild("CarContainer")
+
+    local car = nil
+    if seatPart then
+        local obj = seatPart
+        while obj and obj ~= workspace and (not carContainer or obj.Parent ~= carContainer) do
+            obj = obj.Parent
+        end
+        if obj and (not carContainer or obj.Parent == carContainer) then
+            car = obj
+        end
+    end
+
+    if not car and carContainer then
+        for _, v in ipairs(carContainer:GetChildren()) do
+            local driveSeat = v:FindFirstChildWhichIsA("VehicleSeat", true)
+            if driveSeat and driveSeat.Occupant == hum then
+                car = v
+                break
+            end
+        end
+    end
+
+    if not car then return nil, nil end
+
+    local wheelsFolder = car:FindFirstChild("Wheels")
+    local wheels = wheelsFolder and wheelsFolder:GetChildren()
+    local wheel = wheels and (wheels[flingWheelIndex] or wheels[4] or wheels[1])
+    return car, wheel
+end
+
+local function getClosestSafePerimeterCF(targetPos)
+    local prisonCenter = Vector3.new(860, 100, 2350)
+    local dir = Vector3.new(targetPos.X, prisonCenter.Y, targetPos.Z) - prisonCenter
+    if dir.Magnitude < 1 then
+        dir = Vector3.new(0, 0, -1)
+    else
+        dir = dir.Unit
+    end
+    local edgePos = prisonCenter + (dir * 365)
+    return CFrame.new(edgePos.X, math.max(targetPos.Y, 98), edgePos.Z)
+end
+
+local function recoverAndParkCar()
+    if isRecoveringCar then return false end
+    isRecoveringCar = true
+
+    local success = false
+    favenAI:Try("RecoverAndParkCar", function()
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local carContainer = workspace:FindFirstChild("CarContainer")
+        if not root or not hum or not carContainer then return end
+
+        local targetSeat = nil
+        for _, car in ipairs(carContainer:GetChildren()) do
+            local seat = car:FindFirstChildWhichIsA("VehicleSeat", true)
+            if seat and not seat.Occupant then
+                targetSeat = seat
+                break
+            end
+        end
+
+        if targetSeat then
+            hum.Sit = false
+            task.wait(0.05)
+            root.CFrame = targetSeat.CFrame + Vector3.new(0, 2, 0)
+            task.wait(0.15)
+            targetSeat:Sit(hum)
+            task.wait(0.2)
+
+            local car, _ = getFlingCarAndWheel(char)
+            if car then
+                local parkCF = parkedSafeCFrame or SAFE_PARK_CF
+                car:PivotTo(parkCF)
+                root.CFrame = parkCF + Vector3.new(0, 2, 0)
+                success = true
+            end
+        end
+    end, false, "recover_car_err")
+
+    isRecoveringCar = false
+    return success
+end
+
+local function cleanupFlingLoop(restorePos)
+    if activeFlingConn then
+        activeFlingConn:Disconnect()
+        activeFlingConn = nil
+    end
+
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+    if restorePos and savedFlingCFrame and root then
+        pcall(function()
+            root.CFrame = savedFlingCFrame
+            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+            root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+        end)
+    end
+    savedFlingCFrame = nil
+    parkedSafeCFrame = nil
+    stallTimer = 0
+    pulsePhase = false
+
+    if hum then
+        hum.PlatformStand = false
+        hum:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, true)
+        hum.AutoRotate = true
+    end
+end
+
+local function updateFlingTier(dt, tRoot, hasCar)
+    if not hasCar then
+        flingTier = 3
+        return
+    end
+
+    if tRoot.AssemblyLinearVelocity.Magnitude > 90 then
+        stallTimer = 0
+        return
+    end
+
+    stallTimer += dt
+    if stallTimer >= 1.5 then
+        stallTimer = 0
+        flingTier = (flingTier % 3) + 1
+    end
+end
+
+local function startPersistentFling()
+    cleanupFlingLoop(false)
+
+    if not flingTargetPlayer or not flingTargetPlayer.Parent then
+        flingToggleEnabled = false
+        favenAI:Log("WARN", "Select a player from the Fling dropdown first.", true, "no_fling_plr")
+        return
+    end
+
+    local localChar = LocalPlayer.Character
+    local localRoot = localChar and localChar:FindFirstChild("HumanoidRootPart")
+    local car, wheel = getFlingCarAndWheel(localChar)
+
+    if not car or not wheel then
+        recoverAndParkCar()
+        car, wheel = getFlingCarAndWheel(localChar)
+    end
+
+    if not localChar or not localRoot then
+        flingToggleEnabled = false
+        return
+    end
+
+    savedFlingCFrame = localRoot.CFrame
+    parkedSafeCFrame = localRoot.CFrame
+    flingTier = (car and wheel) and 1 or 3
+
+    if car and (localRoot.Position - Vector3.new(860, 100, 2350)).Magnitude < 450 then
+        pcall(function()
+            car:PivotTo(SAFE_PARK_CF)
+            parkedSafeCFrame = SAFE_PARK_CF
+        end)
+    end
+
+    sendBadgeNotification("favenAI", "Flinging " .. flingTargetPlayer.Name)
+
+    activeFlingConn = RunService.Heartbeat:Connect(function(dt)
+        if not flingToggleEnabled then
+            cleanupFlingLoop(true)
+            return
+        end
+
+        if not flingTargetPlayer or not flingTargetPlayer.Parent or not Players:FindFirstChild(flingTargetPlayer.Name) then
+            flingToggleEnabled = false
+            cleanupFlingLoop(true)
+            favenAI:Log("INFO", "Target left the game; Fling stopped.", true, "target_left")
+            return
+        end
+
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not char or not root or not hum or hum.Health <= 0 then
+            return
+        end
+
+        local curCar, curWheel = getFlingCarAndWheel(char)
+        if (not curCar or not curWheel) and not isRecoveringCar then
+            task.spawn(recoverAndParkCar)
+        end
+
+        local tChar = flingTargetPlayer.Character
+        local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
+        local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
+        if not tChar or not tRoot or (tHum and tHum.Health <= 0) then
+            return
+        end
+
+        updateFlingTier(dt, tRoot, curCar ~= nil and curWheel ~= nil)
+
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = false
+            end
+        end
+
+        local targetVelocity = tRoot.AssemblyLinearVelocity
+        local predictedPosition = tRoot.Position + (targetVelocity * flingPredictionScale)
+        local predictedCFrame = CFrame.new(predictedPosition) * (tRoot.CFrame - tRoot.Position)
+
+        if flingTier == 1 and curWheel then
+            curWheel.CanCollide = false
+            local actualDistance = (curWheel.Position - tRoot.Position).Magnitude
+            local touchThreshold = (curWheel.Size.Y / 2) + (tRoot.Size.Y / 2) + 1.0
+
+            if actualDistance <= touchThreshold then
+                curWheel.AssemblyAngularVelocity = Vector3.new(150000, 150000, 150000)
+                curWheel.AssemblyLinearVelocity = Vector3.new(150000, 150000, 150000)
+            else
+                curWheel.AssemblyAngularVelocity = Vector3.new(12000, 12000, 12000)
+                curWheel.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+            end
+
+            local edgeCF = getClosestSafePerimeterCF(tRoot.Position)
+            root.CFrame = edgeCF
+            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+            curWheel.CFrame = predictedCFrame
+
+        elseif flingTier == 2 and curCar and curWheel then
+            pulsePhase = not pulsePhase
+            curWheel.CanCollide = false
+
+            if pulsePhase then
+                curWheel.AssemblyAngularVelocity = Vector3.new(150000, 150000, 150000)
+                curWheel.AssemblyLinearVelocity = Vector3.new(150000, 150000, 150000)
+                root.CFrame = predictedCFrame * CFrame.new(0, -1.5, 0)
+                root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                curWheel.CFrame = predictedCFrame
+            else
+                local edgeCF = getClosestSafePerimeterCF(tRoot.Position)
+                pcall(function()
+                    curCar:PivotTo(edgeCF)
+                end)
+                root.CFrame = edgeCF
+                root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+            end
+
+        else
+            root.CFrame = predictedCFrame * CFrame.new(0, -1.5, 0)
+            root.AssemblyAngularVelocity = Vector3.new(150000, 150000, 150000)
+            root.AssemblyLinearVelocity = Vector3.new(150000, 150000, 150000)
+        end
+    end)
+end
+
+flingDropdown = flingChan:Dropdown("Server Players", getServerPlayerNames(), function(choice)
+    flingTargetPlayer = Players:FindFirstChild(choice)
+end)
+
+flingChan:Seperator()
+
+flingChan:Button("Refresh Players", function()
+    refreshFlingPlayerList()
+end)
+
+flingChan:Seperator()
+
+flingChan:Toggle("Hunt & Fling Target", false, function(state)
+    flingToggleEnabled = state
+    if state then
+        startPersistentFling()
+    else
+        cleanupFlingLoop(true)
+    end
+end)
+
+flingChan:Seperator()
+
+flingChan:Button("Reset Character", function()
+    flingToggleEnabled = false
+    cleanupFlingLoop(false)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.Health = 0
+    end
+end)
+
+Players.PlayerAdded:Connect(function()
+    refreshFlingPlayerList()
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+    if flingTargetPlayer == plr then
+        flingTargetPlayer = nil
+        if flingToggleEnabled then
+            flingToggleEnabled = false
+            cleanupFlingLoop(true)
+            favenAI:Log("INFO", "Target left the server; Fling stopped.", true, "plr_rem_fling")
+        end
+    end
+    refreshFlingPlayerList()
+end)
+
 local teleportList = {
     ["Town Store"] = CFrame.new(438, 12, 1167),
     ["Secret Highway Room"] = CFrame.new(-36, 11, 1290),
@@ -1538,14 +1888,14 @@ tpChannel:Seperator()
 
 tpChannel:Button("Method: CFrame (Instant)", function()
     globalTeleportMethod = "CFrame"
-
+    favenAI:Log("INFO", "Teleport Method set to CFrame", true, "tp_method_cf")
 end)
 
 tpChannel:Seperator()
 
 tpChannel:Button("Method: Tween (Smooth)", function()
     globalTeleportMethod = "Tween"
-
+    favenAI:Log("INFO", "Teleport Method set to Tween", true, "tp_method_tw")
 end)
 
 tpChannel:Seperator()
@@ -1554,7 +1904,7 @@ tpChannel:Button("Set Spawn Point", function()
     local char = LocalPlayer.Character
     if char and char:FindFirstChild("HumanoidRootPart") then
         customSpawnCF = char.HumanoidRootPart.CFrame
-
+        favenAI:Log("INFO", "Custom spawn point saved", true, "spawn_saved")
     end
 end)
 
@@ -1576,7 +1926,7 @@ tpChannel:Button("Add Custom CFrame Point", function()
         tpDropdown:Add(name)
     end)
 
-
+    favenAI:Log("INFO", "Added custom location: " .. name, true, "custom_tp_" .. name)
 end)
 
 local weaponLocations = {
@@ -1755,7 +2105,7 @@ aimSettingsChannel:Textbox(
         local keyName = text:upper()
         if Enum.KeyCode[keyName] then
             aimlockKey = Enum.KeyCode[keyName]
-
+            favenAI:Log("INFO", "Keybind changed to " .. keyName, true, "keybind_" .. keyName)
         end
     end
 )
@@ -1768,7 +2118,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
         if aimlockMode ~= "None" then
             Aiming = not Aiming
             toggleSound:Play()
-
+            favenAI:Log("INFO", "Aimlock is " .. (Aiming and "On" or "Off"), true, "aimlock_toggle")
         end
     end
 end)
@@ -1794,7 +2144,7 @@ RunService.RenderStepped:Connect(function()
     end
 end)
 
-weaponModsChan:Button("Instant Reload", function()
+weaponModsChan:Button("Instant Reload (favenAI)", function()
     favenAI:SmartInstantReload(LocalPlayer.Character)
 end)
 
@@ -1808,7 +2158,7 @@ end)
 
 weaponModsChan:Seperator()
 
-weaponModsChan:Button("Print Error Log", function()
+weaponModsChan:Button("Print AI Error Log", function()
     favenAI:PrintDiagnostics()
 end)
 
@@ -1948,6 +2298,6 @@ settingsChannel:Button(
             Lighting.GlobalShadows = true
             Lighting.OutdoorAmbient = Color3.fromRGB(140, 140, 140)
         end, true, "reset_light_err")
-
+        favenAI:Log("INFO", "Lighting reset to default", true, "light_reset_ok")
     end
 )
