@@ -2387,3 +2387,4 @@ weaponModsChan:Button("Inspect Equipped Weapon", function()
     local tool = char and char:FindFirstChildOfClass("Tool")
     favenAI:InspectTool(tool)
 end
+)
