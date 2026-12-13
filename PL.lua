@@ -66,6 +66,31 @@ local function sendBadgeNotification(title, text)
     end)
 end
 
+local function findPlayerByNameOrDisplay(query)
+    if type(query) ~= "string" then return nil end
+    local trimmed = query:match("^%s*(.-)%s*$")
+    if trimmed == "" then return nil end
+    local lowerQuery = trimmed:lower()
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            if plr.Name:lower() == lowerQuery or plr.DisplayName:lower() == lowerQuery then
+                return plr
+            end
+        end
+    end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            if plr.Name:lower():find(lowerQuery, 1, true) or plr.DisplayName:lower():find(lowerQuery, 1, true) then
+                return plr
+            end
+        end
+    end
+
+    return nil
+end
+
 local state = {
     weaponFireRate = 15,
     autoFastFireEnabled = false,
@@ -147,7 +172,10 @@ local function patchWeaponTable(tbl, doReload, doFireRate, doAuto)
                     changed += 1
                 end
             elseif doAuto and isAutoKey(kl) then
-                local desired = if kl:find("semi") ~= nil then false else true
+                local desired = true
+                if kl:find("semi") ~= nil then
+                    desired = false
+                end
                 if v ~= desired and writeTableValue(tbl, k, desired) then
                     changed += 1
                 end
@@ -321,7 +349,10 @@ function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc, doAuto)
                     elseif type(attrVal) == "boolean" then
                         local al = tostring(attrName):lower()
                         if doAuto and isAutoKey(al) then
-                            local autoBool = if al:find("semi") ~= nil then false else true
+                            local autoBool = true
+                            if al:find("semi") ~= nil then
+                                autoBool = false
+                            end
                             item:SetAttribute(attrName, autoBool)
                             totalChanges += 1
                         end
@@ -352,7 +383,11 @@ function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc, doAuto)
                         desc.Value = false
                         totalChanges += 1
                     elseif doAuto and isAutoKey(lname) then
-                        desc.Value = if lname:find("semi") ~= nil then false else true
+                        local autoBool = true
+                        if lname:find("semi") ~= nil then
+                            autoBool = false
+                        end
+                        desc.Value = autoBool
                         totalChanges += 1
                     end
                 elseif desc:IsA("StringValue") then
@@ -979,12 +1014,7 @@ do
 
     local function disableHitbox()
         hitboxEnabled = false
-
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr.Character then
-                restoreHitboxes(plr.Character)
-            end
-        end
+        restoreHitboxes()
 
         for _, conn in pairs(connections) do
             if conn.Disconnect then conn:Disconnect() end
@@ -1271,28 +1301,15 @@ state.weaponCoolingDown = false
 state.autoGrabWeaponsEnabled = false
 state.autoGrabRunning = false
 
-local playerNames = {}
-for _, p in ipairs(Players:GetPlayers()) do
-    if p ~= LocalPlayer then
-        table.insert(playerNames, p.Name)
+targetPlayerChan:Textbox("Target Player", "Enter PlayerName", true, function(text)
+    local matched = findPlayerByNameOrDisplay(text)
+    if matched then
+        state.selectedTargetPlayer = matched
+        sendBadgeNotification("faven.lua", string.format("Target set: %s (@%s)", matched.DisplayName, matched.Name))
+    else
+        state.selectedTargetPlayer = nil
+        sendBadgeNotification("faven.lua", "Player not found: " .. tostring(text))
     end
-end
-
-local playerDropdown = targetPlayerChan:Dropdown("Select Target Player", playerNames, function(choice)
-    state.selectedTargetPlayer = Players:FindFirstChild(choice)
-end)
-
-targetPlayerChan:Seperator()
-
-targetPlayerChan:Button("Refresh Players", function()
-    pcall(function()
-        playerDropdown:Clear()
-        for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= LocalPlayer then
-                playerDropdown:Add(p.Name)
-            end
-        end
-    end)
 end)
 
 targetPlayerChan:Seperator()
@@ -2243,28 +2260,6 @@ do
     local flingPredictionScale = 0.16
     local flingConn = nil
     local savedFlingCFrame = nil
-    local flingDropdown = nil
-
-    local function getServerPlayerNames()
-        local names = {}
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer then
-                table.insert(names, plr.Name)
-            end
-        end
-        return names
-    end
-
-    local function refreshFlingPlayerList()
-        if not flingDropdown then return end
-        local names = getServerPlayerNames()
-        pcall(function()
-            flingDropdown:Clear()
-            for _, name in ipairs(names) do
-                flingDropdown:Add(name)
-            end
-        end)
-    end
 
     local function getPartOrModelPosition(obj)
         if not obj then return nil end
@@ -2615,14 +2610,15 @@ do
         end)
     end
 
-    flingDropdown = flingChan:Dropdown("Server Players", getServerPlayerNames(), function(choice)
-        flingTargetPlayer = Players:FindFirstChild(choice)
-    end)
-
-    flingChan:Seperator()
-
-    flingChan:Button("Refresh Players", function()
-        refreshFlingPlayerList()
+    flingChan:Textbox("Fling Target", "Enter PlayerName", true, function(text)
+        local matched = findPlayerByNameOrDisplay(text)
+        if matched then
+            flingTargetPlayer = matched
+            sendBadgeNotification("faven.lua", string.format("Fling target: %s (@%s)", matched.DisplayName, matched.Name))
+        else
+            flingTargetPlayer = nil
+            sendBadgeNotification("faven.lua", "Player not found: " .. tostring(text))
+        end
     end)
 
     flingChan:Seperator()
@@ -2648,10 +2644,6 @@ do
         end
     end)
 
-    Players.PlayerAdded:Connect(function()
-        refreshFlingPlayerList()
-    end)
-
     Players.PlayerRemoving:Connect(function(plr)
         if flingTargetPlayer == plr then
             flingTargetPlayer = nil
@@ -2661,7 +2653,6 @@ do
                 favenAI:Log("INFO", "Target left the game; Fling stopped.", true, "fling_rem")
             end
         end
-        refreshFlingPlayerList()
     end)
 end
 
@@ -2951,7 +2942,7 @@ do
                         local curChar, curHrp, curHum = waitForAliveCharacter()
                         if curChar and curHrp and curHum and not hasGunMatching(primaryKeywords) then
                             grabGunAndReturnNow(curHrp, curHum, primaryPos, startCF)
-                            task.wait(0.8)
+                            task.wait(0.7)
                         end
                     end
 
@@ -2959,7 +2950,7 @@ do
                         local curChar, curHrp, curHum = waitForAliveCharacter()
                         if curChar and curHrp and curHum then
                             grabGunAndReturnNow(curHrp, curHum, shottyPos, startCF)
-                            task.wait(0.8)
+                            task.wait(0.7)
                         end
                     end
 
