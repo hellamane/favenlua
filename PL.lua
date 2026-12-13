@@ -19,6 +19,7 @@ local playersServer = win:Server("Players", "")
 local playerConfigChan = playersServer:Channel("Player Configurations")
 local targetPlayerChan = playersServer:Channel("Target Player")
 local combatAurasChan = playersServer:Channel("Combat Auras")
+local foodChan = playersServer:Channel("Food")
 
 local weaponsServer = win:Server("Weapons", "")
 local weaponTeleportsChan = weaponsServer:Channel("Weapons")
@@ -48,8 +49,12 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local GunRemotes = ReplicatedStorage:FindFirstChild("GunRemotes")
 local ShootEvent = GunRemotes and GunRemotes:FindFirstChild("ShootEvent")
+local FuncReload = GunRemotes and GunRemotes:FindFirstChild("FuncReload")
 local RemotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
 local InteractWithItem = RemotesFolder and RemotesFolder:FindFirstChild("InteractWithItem")
+local GiverPressed = RemotesFolder and RemotesFolder:FindFirstChild("GiverPressed")
+local SnackFolder = RemotesFolder and RemotesFolder:FindFirstChild("Snack")
+local SnackEatenRemote = SnackFolder and SnackFolder:FindFirstChild("SnackEaten")
 local MeleeEvent = ReplicatedStorage:FindFirstChild("meleeEvent")
 
 local function sendBadgeNotification(title, text)
@@ -292,6 +297,32 @@ function favenAI:InspectTool(tool)
     return report
 end
 
+local function equipGunTool(char)
+    if not char then return nil end
+    for _, tool in ipairs(char:GetChildren()) do
+        if tool:IsA("Tool") then
+            local name = tool.Name:lower()
+            if not (name:find("taser") or name:find("arrest") or name:find("handcuff") or name:find("cuff") or name:find("keycard") or name:find("card") or name:find("donut") or name:find("hammer") or name:find("lunch") or name:find("chips") or name:find("chocolate") or name:find("soda") or name:find("dinner")) then
+                return tool
+            end
+        end
+    end
+
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, tool in ipairs(backpack:GetChildren()) do
+            if tool:IsA("Tool") then
+                local name = tool.Name:lower()
+                if not (name:find("taser") or name:find("arrest") or name:find("handcuff") or name:find("cuff") or name:find("keycard") or name:find("card") or name:find("donut") or name:find("hammer") or name:find("lunch") or name:find("chips") or name:find("chocolate") or name:find("soda") or name:find("dinner")) then
+                    tool.Parent = char
+                    return tool
+                end
+            end
+        end
+    end
+    return nil
+end
+
 function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc)
     if not char then
         self:Log("WARN", "Weapon Mods skipped: Character missing.", true, "no_char_wmod")
@@ -384,6 +415,16 @@ end
 
 function favenAI:SmartInstantReload(char)
     self:ApplyWeaponMods(char, true, autoFastFireEnabled, true)
+
+    local tool = equipGunTool(char)
+    local reloadRemote = FuncReload or (ReplicatedStorage:FindFirstChild("GunRemotes") and ReplicatedStorage.GunRemotes:FindFirstChild("FuncReload"))
+    if tool and reloadRemote and reloadRemote:IsA("RemoteFunction") then
+        task.spawn(function()
+            self:Try("FuncReload:" .. tool.Name, function()
+                reloadRemote:InvokeServer()
+            end, false, "func_reload_err")
+        end)
+    end
 end
 
 function favenAI:PrintDiagnostics()
@@ -461,30 +502,46 @@ local function triggerInteract(partOrChar)
     end, false, "interact_err")
 end
 
-local function equipGunTool(char)
-    if not char then return nil end
-    for _, tool in ipairs(char:GetChildren()) do
-        if tool:IsA("Tool") then
-            local name = tool.Name:lower()
-            if not (name:find("taser") or name:find("arrest") or name:find("handcuff") or name:find("cuff") or name:find("keycard") or name:find("card") or name:find("donut") or name:find("hammer") or name:find("lunch")) then
-                return tool
+local function findGiverObjectsByName(targetName)
+    local matches = {}
+    local lowerTarget = targetName:lower()
+
+    if type(getnilinstances) == "function" then
+        pcall(function()
+            for _, obj in ipairs(getnilinstances()) do
+                if obj and obj.Name and obj.Name:lower() == lowerTarget then
+                    table.insert(matches, obj)
+                end
             end
+        end)
+    end
+
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj.Name:lower() == lowerTarget then
+            table.insert(matches, obj)
         end
     end
 
-    local backpack = LocalPlayer:FindFirstChild("Backpack")
-    if backpack then
-        for _, tool in ipairs(backpack:GetChildren()) do
-            if tool:IsA("Tool") then
-                local name = tool.Name:lower()
-                if not (name:find("taser") or name:find("arrest") or name:find("handcuff") or name:find("cuff") or name:find("keycard") or name:find("card") or name:find("donut") or name:find("hammer") or name:find("lunch")) then
-                    tool.Parent = char
-                    return tool
-                end
-            end
+    return matches
+end
+
+local function fireGiverForName(targetName)
+    local remote = GiverPressed or (ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("GiverPressed"))
+    if not remote or not remote:IsA("RemoteEvent") then
+        return 0
+    end
+
+    local matches = findGiverObjectsByName(targetName)
+    local fired = 0
+    for _, obj in ipairs(matches) do
+        local ok = pcall(function()
+            remote:FireServer(obj)
+        end)
+        if ok then
+            fired += 1
         end
     end
-    return nil
+    return fired
 end
 
 local function equipArrestTool(char)
@@ -513,6 +570,21 @@ local function equipArrestTool(char)
     return nil
 end
 
+local function getBulletOrigin(char, tool)
+    if tool then
+        local muzzle = tool:FindFirstChild("Muzzle", true) or tool:FindFirstChild("Handle")
+        if muzzle and muzzle:IsA("BasePart") then
+            return muzzle.Position
+        end
+    end
+    local head = char and char:FindFirstChild("Head")
+    if head then
+        return head.Position
+    end
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    return hrp and hrp.Position or Vector3.new(0, 0, 0)
+end
+
 local function fireWeaponAtPart(char, targetPart)
     if not char or not targetPart then return end
 
@@ -522,28 +594,27 @@ local function fireWeaponAtPart(char, targetPart)
         return
     end
 
-    local cam = workspace.CurrentCamera
-    if cam then
-        cam.CFrame = CFrame.new(cam.CFrame.Position, targetPart.Position)
+    local shootRemote = ShootEvent or (ReplicatedStorage:FindFirstChild("GunRemotes") and ReplicatedStorage.GunRemotes:FindFirstChild("ShootEvent"))
+    if not shootRemote or not shootRemote:IsA("RemoteEvent") then
+        favenAI:Log("ERROR", "GunRemotes.ShootEvent missing.", true, "no_shoot_remote")
+        return
     end
 
-    activateEquippedTool(chosenTool)
+    local origin = getBulletOrigin(char, chosenTool)
+    local hitPos = targetPart.Position
+    local isShotgun = chosenTool.Name:lower():find("remington") ~= nil
+    local rays = {}
 
-    favenAI:Try("FireWeaponFallback:" .. chosenTool.Name, function()
-        local fireEvent = chosenTool:FindFirstChild("FireEvent") or (chosenTool:FindFirstChild("Handle") and chosenTool.Handle:FindFirstChild("FireEvent"))
-        if fireEvent and fireEvent:IsA("RemoteEvent") then
-            fireEvent:FireServer(targetPart.Position, targetPart)
+    if isShotgun then
+        for _ = 1, 5 do
+            table.insert(rays, { origin, hitPos, targetPart })
         end
-        if ShootEvent and ShootEvent:IsA("RemoteEvent") then
-            ShootEvent:FireServer({
-                {
-                    p = targetPart.Position,
-                    rayon = targetPart.Position,
-                    hit = targetPart,
-                    distance = 0
-                }
-            })
-        end
+    else
+        table.insert(rays, { origin, hitPos, targetPart })
+    end
+
+    favenAI:Try("ShootEvent:" .. chosenTool.Name, function()
+        shootRemote:FireServer(rays)
     end, false, "weapon_fire_err")
 end
 
@@ -1044,10 +1115,19 @@ local lastInteractInvoke = 0
 
 local fistAuraEnabled = false
 local arrestAuraEnabled = false
+local keycardAuraEnabled = false
 local lastFistAuraFire = 0
 local lastArrestAuraInvoke = 0
-local target3DYaw = 0
-local target3DPitch = 0
+local lastKeycardAuraTick = 0
+local wasUnderAura = false
+local undergroundSideSign = 1
+local lastUndergroundSwitch = 0
+
+local selectedFoodItem = "None"
+local autoEatEnabled = false
+local autoEatHealthThreshold = 50
+local isGrabbingFood = false
+local lastAutoEatTick = 0
 
 local selectedWeapon = nil
 local weaponCoolingDown = false
@@ -1139,6 +1219,13 @@ combatAurasChan:Toggle("Arrest Aura", false, function(state)
     lastArrestAuraInvoke = 0
 end)
 
+combatAurasChan:Seperator()
+
+combatAurasChan:Toggle("Keycard Aura", false, function(state)
+    keycardAuraEnabled = state
+    lastKeycardAuraTick = 0
+end)
+
 local function hasGunInBackpackOrChar()
     local char = LocalPlayer.Character
     local backpack = LocalPlayer:FindFirstChild("Backpack")
@@ -1189,6 +1276,187 @@ local function fixCharacterState()
         end
     end
 end
+
+local function getVendingSnackPart(snackName)
+    local vm = workspace:FindFirstChild("vending machine")
+    if not vm then
+        for _, child in ipairs(workspace:GetChildren()) do
+            if child.Name:lower():find("vending") then
+                vm = child
+                break
+            end
+        end
+    end
+    if not vm then return nil, nil end
+
+    local lookupName = (snackName and snackName ~= "None") and snackName or "Chips"
+    local snackObj = vm:FindFirstChild(lookupName)
+    if not snackObj then
+        for _, d in ipairs(vm:GetDescendants()) do
+            if d.Name:lower() == lookupName:lower() then
+                snackObj = d
+                break
+            end
+        end
+    end
+
+    local pos = nil
+    if snackObj then
+        if snackObj:IsA("BasePart") then
+            pos = snackObj.Position
+        elseif snackObj:IsA("Model") then
+            local p = snackObj.PrimaryPart or snackObj:FindFirstChildWhichIsA("BasePart", true)
+            pos = p and p.Position or nil
+        end
+    end
+    if not pos then
+        local basePart = vm:IsA("BasePart") and vm or vm:FindFirstChildWhichIsA("BasePart", true)
+        pos = basePart and basePart.Position or nil
+    end
+
+    return snackObj, pos
+end
+
+local function isFoodToolName(toolName)
+    local lname = toolName:lower()
+    return lname == "chips" or lname == "chocolate" or lname == "dinner" or lname == "soda"
+        or lname:find("chips") or lname:find("chocolate") or lname:find("dinner") or lname:find("soda")
+end
+
+local function findOwnedSnackTool(char, preferredName)
+    local preferLower = (preferredName and preferredName ~= "None") and preferredName:lower() or nil
+
+    local function searchContainer(container, exactOnly)
+        if not container then return nil end
+        for _, item in ipairs(container:GetChildren()) do
+            if item:IsA("Tool") and isFoodToolName(item.Name) then
+                if exactOnly and preferLower then
+                    if item.Name:lower() == preferLower or item.Name:lower():find(preferLower) then
+                        return item
+                    end
+                elseif not exactOnly then
+                    return item
+                end
+            end
+        end
+        return nil
+    end
+
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if preferLower then
+        local exactHeld = searchContainer(char, true)
+        if exactHeld then return exactHeld end
+        local exactBp = searchContainer(bp, true)
+        if exactBp then return exactBp end
+    end
+
+    local anyHeld = searchContainer(char, false)
+    if anyHeld then return anyHeld end
+    return searchContainer(bp, false)
+end
+
+local function consumeSnackTool(char, snackTool)
+    if not char or not snackTool then return false end
+    snackTool.Parent = char
+    task.wait(0.08)
+    activateEquippedTool(snackTool)
+    local remote = SnackEatenRemote or (ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("Snack") and ReplicatedStorage.Remotes.Snack:FindFirstChild("SnackEaten"))
+    if remote and remote:IsA("RemoteEvent") then
+        pcall(function()
+            remote:FireServer()
+        end)
+    end
+    return true
+end
+
+local function grabSelectedSnack(snackName, eatAfterGrab)
+    if isGrabbingFood then return end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not hrp or not hum or hum.Health <= 0 then
+        favenAI:Log("WARN", "Character missing; cannot grab snack.", true, "food_no_char")
+        return
+    end
+
+    local targetSnack = (snackName and snackName ~= "None") and snackName or "Chips"
+    local snackObj, snackPos = getVendingSnackPart(targetSnack)
+    isGrabbingFood = true
+    local originalCF = hrp.CFrame
+
+    favenAI:Try("GrabSnack:" .. targetSnack, function()
+        if snackPos then
+            hum.Sit = false
+            hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+            hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
+            hum.PlatformStand = true
+            hum.AutoRotate = false
+
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = false
+                end
+            end
+
+            local standPos = snackPos + Vector3.new(0, 1, 3)
+            hrp.CFrame = CFrame.new(standPos, snackPos)
+            task.wait(0.15)
+        end
+
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local interact = InteractWithItem or (remotes and remotes:FindFirstChild("InteractWithItem"))
+        if interact and snackObj then
+            if interact:IsA("RemoteFunction") then
+                interact:InvokeServer(snackObj)
+            elseif interact:IsA("RemoteEvent") then
+                interact:FireServer(snackObj)
+            end
+        end
+
+        task.wait(0.1)
+        fireGiverForName(targetSnack)
+        task.wait(0.15)
+
+        if eatAfterGrab then
+            local owned = findOwnedSnackTool(char, targetSnack)
+            if owned then
+                consumeSnackTool(char, owned)
+                task.wait(0.15)
+            end
+        end
+
+        if snackPos then
+            hrp.CFrame = originalCF
+            fixCharacterState()
+        end
+    end, false, "grab_snack_err")
+
+    isGrabbingFood = false
+end
+
+foodChan:Dropdown("Select Snack", {"None", "Chips", "Chocolate", "Soda"}, function(choice)
+    selectedFoodItem = choice
+end)
+
+foodChan:Seperator()
+
+foodChan:Button("Grab Item", function()
+    task.spawn(function()
+        grabSelectedSnack(selectedFoodItem, false)
+    end)
+end)
+
+foodChan:Seperator()
+
+foodChan:Slider("Eat Below Health", 0, 100, 50, function(value)
+    autoEatHealthThreshold = value
+end)
+
+foodChan:Seperator()
+
+foodChan:Toggle("Auto Eat", false, function(state)
+    autoEatEnabled = state
+end)
 
 local function grabSingleGunAtPosition(targetPos)
     if weaponCoolingDown then return false end
@@ -1269,26 +1537,77 @@ local function resetTargetState(char)
     isExecutingTargetAction = false
 end
 
-local function get3DTargetOrbitCFrame(targetPos, dt)
-    target3DYaw += dt * 65
-    target3DPitch += dt * 42
+local function positionUnderTarget(char, hrp, hum, targetHrp, yDepth, xStrafe)
+    if not char or not hrp or not targetHrp then return end
+    wasUnderAura = true
 
-    local cosPitch = math.cos(target3DPitch)
-    local offset = Vector3.new(
-        math.cos(target3DYaw) * cosPitch,
-        math.sin(target3DPitch),
-        math.sin(target3DYaw) * cosPitch
-    ) * 3.4
+    if hum then
+        hum.Sit = false
+        hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
+        hum.PlatformStand = true
+        hum.AutoRotate = false
+    end
 
-    local pos = targetPos + offset
-    return CFrame.new(pos, targetPos)
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.CanCollide = false
+        end
+    end
+
+    local sideOffset = targetHrp.CFrame.RightVector * (xStrafe or 0)
+    local underPos = targetHrp.Position + Vector3.new(0, yDepth, 0) + sideOffset
+    hrp.CFrame = CFrame.new(underPos, targetHrp.Position)
+    hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+    hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 end
 
-RunService.Heartbeat:Connect(function(dt)
+local function getUndergroundStrafeCFrame(targetHrp, now)
+    if now - lastUndergroundSwitch >= 0.5 then
+        lastUndergroundSwitch = now
+        undergroundSideSign = -undergroundSideSign
+    end
+
+    local sideOffset = targetHrp.CFrame.RightVector * (4 * undergroundSideSign)
+    local pos = targetHrp.Position + Vector3.new(0, -5, 0) + sideOffset
+    return CFrame.new(pos, targetHrp.Position)
+end
+
+RunService.Heartbeat:Connect(function()
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local now = tick()
+
+    if autoEatEnabled and not isGrabbingFood and char and hum and hum.Health > 0 then
+        if hum.Health <= autoEatHealthThreshold and now - lastAutoEatTick >= 1.2 then
+            lastAutoEatTick = now
+            local ownedSnack = findOwnedSnackTool(char, selectedFoodItem)
+            if ownedSnack then
+                task.spawn(function()
+                    consumeSnackTool(char, ownedSnack)
+                end)
+            else
+                task.spawn(function()
+                    grabSelectedSnack(selectedFoodItem, true)
+                end)
+            end
+        end
+    end
+
+    if keycardAuraEnabled and now - lastKeycardAuraTick >= 0.35 then
+        lastKeycardAuraTick = now
+        fireGiverForName("Key card")
+        fireGiverForName("Keycard")
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            local lname = obj.Name:lower()
+            if lname == "key card" or lname == "keycard" then
+                triggerInteract(obj)
+            end
+        end
+    end
+
+    local underTargetSet = false
 
     if char and hrp and hum and hum.Health > 0 then
         if fistAuraEnabled and now - lastFistAuraFire >= 0.08 then
@@ -1314,7 +1633,7 @@ RunService.Heartbeat:Connect(function(dt)
             end
         end
 
-        if arrestAuraEnabled and now - lastArrestAuraInvoke >= 0.14 then
+        if arrestAuraEnabled then
             local closestArrestPlr, closestArrestRoot, closestArrestChar = nil, nil, nil
             local bestArrestDist = 16
 
@@ -1336,19 +1655,29 @@ RunService.Heartbeat:Connect(function(dt)
             end
 
             if closestArrestPlr and closestArrestRoot and closestArrestChar then
-                lastArrestAuraInvoke = now
-                local cuffTool = equipArrestTool(char)
-                local pPart = closestArrestChar:FindFirstChild("Torso") or closestArrestChar:FindFirstChild("UpperTorso") or closestArrestChar:FindFirstChild("Head") or closestArrestRoot
-                local cam = workspace.CurrentCamera
-                if cam and pPart then
-                    cam.CFrame = CFrame.new(cam.CFrame.Position, pPart.Position)
+                positionUnderTarget(char, hrp, hum, closestArrestRoot, -3, 0)
+                underTargetSet = true
+
+                if now - lastArrestAuraInvoke >= 0.14 then
+                    lastArrestAuraInvoke = now
+                    local cuffTool = equipArrestTool(char)
+                    local pPart = closestArrestChar:FindFirstChild("Torso") or closestArrestChar:FindFirstChild("UpperTorso") or closestArrestChar:FindFirstChild("Head") or closestArrestRoot
+                    local cam = workspace.CurrentCamera
+                    if cam and pPart then
+                        cam.CFrame = CFrame.new(cam.CFrame.Position, pPart.Position)
+                    end
+                    if cuffTool then
+                        activateEquippedTool(cuffTool)
+                    end
+                    triggerInteract(pPart or closestArrestChar)
                 end
-                if cuffTool then
-                    activateEquippedTool(cuffTool)
-                end
-                triggerInteract(pPart or closestArrestChar)
             end
         end
+    end
+
+    if not underTargetSet and wasUnderAura and not isExecutingTargetAction and not isGrabbingFood then
+        wasUnderAura = false
+        fixCharacterState()
     end
 
     if not playerConfigEnabled then
@@ -1395,7 +1724,7 @@ RunService.Heartbeat:Connect(function(dt)
                 part.CanCollide = false
             end
         end
-        hrp.CFrame = get3DTargetOrbitCFrame(targetHrp.Position, dt)
+        hrp.CFrame = getUndergroundStrafeCFrame(targetHrp, now)
         hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 
@@ -1424,7 +1753,7 @@ RunService.Heartbeat:Connect(function(dt)
                 part.CanCollide = false
             end
         end
-        hrp.CFrame = get3DTargetOrbitCFrame(targetHrp.Position, dt)
+        hrp.CFrame = getUndergroundStrafeCFrame(targetHrp, now)
         hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 
@@ -1644,7 +1973,7 @@ UserInputService.InputBegan:Connect(function(input, processed)
     end
 end)
 
-RunService.RenderStepped:Connect(function()
+RunService.Heartbeat:Connect(function()
     if not vehicleFloatEnabled then
         if floatPlatform then
             floatPlatform:Destroy()
@@ -1658,34 +1987,33 @@ RunService.RenderStepped:Connect(function()
     if not hrp then return end
 
     local seat = nil
-    pcall(function()
-        if char.Sit and char:FindFirstChild("SeatPart") then
-            seat = char.SeatPart
-        end
-    end)
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.SeatPart and hum.SeatPart:IsA("VehicleSeat") then
+        seat = hum.SeatPart
+    end
 
     if not seat then
         for _, v in ipairs(workspace:GetDescendants()) do
-            pcall(function()
-                if v:IsA("VehicleSeat") and v.Occupant and v.Occupant.Parent == char then
-                    seat = v
-                end
-            end)
+            if v:IsA("VehicleSeat") and v.Occupant == hum then
+                seat = v
+                break
+            end
         end
     end
 
-    local targetPart = seat or hrp
-
+    local anchorPart = seat or hrp
     if not floatPlatform or not floatPlatform.Parent then
         floatPlatform = Instance.new("Part")
-        floatPlatform.Size = Vector3.new(12, 1, 12)
+        floatPlatform.Name = "FavenVehicleFloatPart"
+        floatPlatform.Size = Vector3.new(18, 1, 18)
         floatPlatform.Transparency = 1
         floatPlatform.Anchored = true
         floatPlatform.CanCollide = true
         floatPlatform.Parent = workspace
     end
 
-    floatPlatform.CFrame = CFrame.new(targetPart.Position + Vector3.new(0, -3.5 + floatHeightOffset, 0))
+    local yOffset = seat and -4.2 or -3.5
+    floatPlatform.CFrame = CFrame.new(anchorPart.Position + Vector3.new(0, yOffset + floatHeightOffset, 0))
 end)
 
 local flingTargetPlayer = nil
@@ -1693,7 +2021,6 @@ local flingToggleEnabled = false
 local flingPredictionScale = 0.22
 local flingConn = nil
 local savedFlingCFrame = nil
-local flingPulse = false
 local flingDropdown = nil
 
 local function getServerPlayerNames()
@@ -1717,8 +2044,128 @@ local function refreshFlingPlayerList()
     end)
 end
 
-local function getSeatedFlingParts(char)
-    if not char then return nil, nil end
+local function getPartOrModelPosition(obj)
+    if not obj then return nil end
+    if obj:IsA("BasePart") then
+        return obj.Position
+    elseif obj:IsA("Model") then
+        if obj.PrimaryPart then
+            return obj.PrimaryPart.Position
+        end
+        local part = obj:FindFirstChildWhichIsA("BasePart", true)
+        return part and part.Position or nil
+    end
+    return nil
+end
+
+local function getClosestCarSpawner(fromPos)
+    local buttonsFolder = workspace:FindFirstChild("Prison_ITEMS") and workspace.Prison_ITEMS:FindFirstChild("buttons")
+    if not buttonsFolder then return nil, nil end
+
+    local bestItem = nil
+    local bestPos = nil
+    local bestDist = math.huge
+
+    for _, child in ipairs(buttonsFolder:GetDescendants()) do
+        if child.Name == "Car Spawner" then
+            local pos = getPartOrModelPosition(child)
+            if pos then
+                local dist = (pos - fromPos).Magnitude
+                if dist < bestDist then
+                    bestDist = dist
+                    bestItem = child
+                    bestPos = pos
+                end
+            end
+        end
+    end
+
+    return bestItem, bestPos
+end
+
+local function spawnAndEnterCar()
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not root or not hum then return false end
+
+    local spawner, spawnerPos = getClosestCarSpawner(root.Position)
+    if not spawner or not spawnerPos then
+        favenAI:Log("WARN", "No Car Spawner found in Prison_ITEMS.buttons.", true, "no_spawner")
+        return false
+    end
+
+    local dir = (root.Position - spawnerPos)
+    local flatDir = Vector3.new(dir.X, 0, dir.Z)
+    if flatDir.Magnitude < 0.1 then
+        flatDir = Vector3.new(0, 0, 1)
+    else
+        flatDir = flatDir.Unit
+    end
+
+    local standPos = spawnerPos + (flatDir * 4.5) + Vector3.new(0, 2, 0)
+    root.CFrame = CFrame.new(standPos, spawnerPos)
+    task.wait(0.15)
+
+    local ok, result = pcall(function()
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local interact = InteractWithItem or (remotes and remotes:FindFirstChild("InteractWithItem"))
+        if not interact then
+            error("InteractWithItem remote missing")
+        end
+        return table.pack(interact:InvokeServer(spawner))
+    end)
+
+    if ok and result and result[1] == "Wait for the cooldown" then
+        favenAI:Log("WARN", "Car spawner is on cooldown.", true, "spawner_cd")
+    end
+
+    task.wait(0.6)
+
+    local seat = nil
+    local carContainer = workspace:FindFirstChild("CarContainer")
+    if carContainer then
+        local newestDist = math.huge
+        for _, car in ipairs(carContainer:GetChildren()) do
+            local s = car:FindFirstChildWhichIsA("VehicleSeat", true)
+            if s and not s.Occupant then
+                local d = (s.Position - root.Position).Magnitude
+                if d < newestDist then
+                    newestDist = d
+                    seat = s
+                end
+            end
+        end
+    end
+
+    if not seat then
+        for _, v in ipairs(workspace:GetDescendants()) do
+            if v:IsA("VehicleSeat") and not v.Occupant then
+                if (v.Position - root.Position).Magnitude < 45 then
+                    seat = v
+                    break
+                end
+            end
+        end
+    end
+
+    if seat then
+        hum.Sit = false
+        task.wait(0.05)
+        root.CFrame = seat.CFrame + Vector3.new(0, 2.5, 0)
+        task.wait(0.1)
+        pcall(function()
+            seat:Sit(hum)
+        end)
+        task.wait(0.2)
+        return true
+    end
+
+    return false
+end
+
+local function getSeatedVehicleRoot(char)
+    if not char then return nil end
     local hum = char:FindFirstChildOfClass("Humanoid")
     local seat = hum and hum.SeatPart
 
@@ -1731,50 +2178,18 @@ local function getSeatedFlingParts(char)
         end
     end
 
-    if not seat then return nil, nil end
+    if not seat then return char:FindFirstChild("HumanoidRootPart") end
 
     local carContainer = workspace:FindFirstChild("CarContainer")
     local car = seat
     while car and car ~= workspace and (not carContainer or car.Parent ~= carContainer) do
         car = car.Parent
     end
-    if car and carContainer and car.Parent ~= carContainer then
-        car = seat:FindFirstAncestorOfClass("Model")
+
+    if car and car:IsA("Model") and car.PrimaryPart then
+        return car.PrimaryPart
     end
-
-    local wheelsFolder = car and car:FindFirstChild("Wheels")
-    local wheels = wheelsFolder and wheelsFolder:GetChildren()
-    local wheel = wheels and (wheels[4] or wheels[1])
-    local root = (car and car:IsA("Model") and car.PrimaryPart) or seat.AssemblyRootPart or seat
-    return root, wheel
-end
-
-local function clearFlingBodyForce(part)
-    if not part then return end
-    local bav = part:FindFirstChild("FavenFlingBAV")
-    if bav then
-        bav:Destroy()
-    end
-end
-
-local function applyFlingImpulse(part, targetCF)
-    if not part then return end
-    part.CanCollide = false
-    part.CFrame = targetCF
-
-    local bav = part:FindFirstChild("FavenFlingBAV")
-    if not bav then
-        bav = Instance.new("BodyAngularVelocity")
-        bav.Name = "FavenFlingBAV"
-        bav.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
-        bav.P = math.huge
-        bav.Parent = part
-    end
-
-    local spin = Vector3.new(250000, 250000, 250000)
-    bav.AngularVelocity = spin
-    part.AssemblyAngularVelocity = spin
-    part.AssemblyLinearVelocity = (targetCF.LookVector * 140000) + Vector3.new(0, 120000, 0)
+    return seat.AssemblyRootPart or seat
 end
 
 local function stopFlingLoop(restorePos)
@@ -1786,22 +2201,26 @@ local function stopFlingLoop(restorePos)
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local vehRoot, vehWheel = getSeatedFlingParts(char)
 
-    clearFlingBodyForce(root)
-    clearFlingBodyForce(vehRoot)
-    clearFlingBodyForce(vehWheel)
+    if char then
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = true
+                local bav = part:FindFirstChild("FavenSpinForce")
+                if bav then bav:Destroy() end
+            end
+        end
+    end
 
     if restorePos and savedFlingCFrame and root then
-        favenAI:Try("RestoreFlingPos", function()
+        pcall(function()
             root.CFrame = savedFlingCFrame
             root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
             root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-        end, false, "fling_restore_err")
+        end)
     end
 
     savedFlingCFrame = nil
-    flingPulse = false
 
     if hum then
         hum.PlatformStand = false
@@ -1816,7 +2235,7 @@ local function startFlingLoop()
 
     if not flingTargetPlayer or not flingTargetPlayer.Parent then
         flingToggleEnabled = false
-        favenAI:Log("WARN", "Select a target player in the Fling dropdown first.", true, "fling_no_plr")
+        favenAI:Log("WARN", "Select a target player in Fling first.", true, "fling_no_plr")
         return
     end
 
@@ -1825,66 +2244,74 @@ local function startFlingLoop()
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not char or not root or not hum or hum.Health <= 0 then
         flingToggleEnabled = false
-        favenAI:Log("WARN", "Character missing or dead; cannot start Fling.", true, "fling_no_char")
         return
     end
 
     savedFlingCFrame = root.CFrame
-    favenAI:Log("INFO", "Fling started on " .. flingTargetPlayer.Name, true, "fling_start")
+    favenAI:Log("INFO", "Spawning car & flinging " .. flingTargetPlayer.Name, true, "fling_start")
 
-    flingConn = RunService.Heartbeat:Connect(function()
-        if not flingToggleEnabled then
-            stopFlingLoop(true)
-            return
+    task.spawn(function()
+        local hasSeat = (hum.SeatPart ~= nil)
+        if not hasSeat then
+            spawnAndEnterCar()
         end
 
-        if not flingTargetPlayer or not flingTargetPlayer.Parent or not Players:FindFirstChild(flingTargetPlayer.Name) then
-            flingToggleEnabled = false
-            stopFlingLoop(true)
-            favenAI:Log("INFO", "Target left the server; Fling stopped.", true, "fling_target_left")
-            return
-        end
+        if not flingToggleEnabled then return end
 
-        local curChar = LocalPlayer.Character
-        local curRoot = curChar and curChar:FindFirstChild("HumanoidRootPart")
-        local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
-        if not curChar or not curRoot or not curHum or curHum.Health <= 0 then
-            return
-        end
-
-        local tChar = flingTargetPlayer.Character
-        local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
-        local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
-        if not tChar or not tRoot or (tHum and tHum.Health <= 0) then
-            return
-        end
-
-        for _, part in ipairs(curChar:GetDescendants()) do
-            if part:IsA("BasePart") then
-                part.CanCollide = false
+        flingConn = RunService.Heartbeat:Connect(function()
+            if not flingToggleEnabled then
+                stopFlingLoop(true)
+                return
             end
-        end
 
-        local vehRoot, vehWheel = getSeatedFlingParts(curChar)
-        local strikePart = vehWheel or vehRoot or curRoot
-        local predictedPos = tRoot.Position + (tRoot.AssemblyLinearVelocity * flingPredictionScale)
-        local predictedCF = CFrame.new(predictedPos) * (tRoot.CFrame - tRoot.Position)
+            if not flingTargetPlayer or not flingTargetPlayer.Parent or not Players:FindFirstChild(flingTargetPlayer.Name) then
+                flingToggleEnabled = false
+                stopFlingLoop(true)
+                favenAI:Log("INFO", "Target left; Fling stopped.", true, "fling_left")
+                return
+            end
 
-        flingPulse = not flingPulse
-        if flingPulse then
-            if strikePart ~= curRoot then
-                curRoot.CFrame = predictedCF * CFrame.new(0, -1.5, 0)
-                curRoot.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+            local curChar = LocalPlayer.Character
+            local curRoot = curChar and curChar:FindFirstChild("HumanoidRootPart")
+            local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
+            if not curChar or not curRoot or not curHum or curHum.Health <= 0 then
+                return
             end
-            applyFlingImpulse(strikePart, predictedCF)
-        else
-            clearFlingBodyForce(strikePart)
-            if savedFlingCFrame then
-                curRoot.CFrame = savedFlingCFrame
-                curRoot.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-                curRoot.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+
+            local tChar = flingTargetPlayer.Character
+            local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
+            local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
+            if not tChar or not tRoot or (tHum and tHum.Health <= 0) then
+                return
             end
-        end
+
+            for _, part in ipairs(curChar:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = false
+                end
+            end
+
+            local strikePart = getSeatedVehicleRoot(curChar)
+            if not strikePart then return end
+
+            local predictedPos = tRoot.Position + (tRoot.AssemblyLinearVelocity * flingPredictionScale)
+            local targetCF = CFrame.new(predictedPos) * CFrame.Angles(tick() * 25, tick() * 35, 0)
+
+            local bav = strikePart:FindFirstChild("FavenSpinForce")
+            if not bav then
+                bav = Instance.new("BodyAngularVelocity")
+                bav.Name = "FavenSpinForce"
+                bav.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+                bav.P = math.huge
+                bav.Parent = strikePart
+            end
+
+            bav.AngularVelocity = Vector3.new(500000, 500000, 500000)
+            strikePart.CanCollide = false
+            strikePart.CFrame = targetCF
+            strikePart.AssemblyAngularVelocity = Vector3.new(500000, 500000, 500000)
+            strikePart.AssemblyLinearVelocity = (tRoot.CFrame.LookVector * 250000) + Vector3.new(0, 200000, 0)
+        end)
     end)
 end
 
@@ -1931,7 +2358,7 @@ Players.PlayerRemoving:Connect(function(plr)
         if flingToggleEnabled then
             flingToggleEnabled = false
             stopFlingLoop(true)
-            favenAI:Log("INFO", "Target left the game; Fling stopped.", true, "fling_plr_rem")
+            favenAI:Log("INFO", "Target left the game; Fling stopped.", true, "fling_rem")
         end
     end
     refreshFlingPlayerList()
