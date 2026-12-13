@@ -502,15 +502,17 @@ local function triggerInteract(partOrChar)
     end, false, "interact_err")
 end
 
-local function findGiverObjectsByName(targetName)
-    local matches = {}
+local cachedGiversByName = {}
+
+local function rebuildGiverCacheForName(targetName)
     local lowerTarget = targetName:lower()
+    local list = {}
 
     if type(getnilinstances) == "function" then
         pcall(function()
             for _, obj in ipairs(getnilinstances()) do
                 if obj and obj.Name and obj.Name:lower() == lowerTarget then
-                    table.insert(matches, obj)
+                    table.insert(list, obj)
                 end
             end
         end)
@@ -518,27 +520,35 @@ local function findGiverObjectsByName(targetName)
 
     for _, obj in ipairs(workspace:GetDescendants()) do
         if obj.Name:lower() == lowerTarget then
-            table.insert(matches, obj)
+            table.insert(list, obj)
         end
     end
 
-    return matches
+    cachedGiversByName[lowerTarget] = list
+    return list
 end
 
-local function fireGiverForName(targetName)
+local function fireGiverForName(targetName, forceRefresh)
     local remote = GiverPressed or (ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("GiverPressed"))
     if not remote or not remote:IsA("RemoteEvent") then
         return 0
     end
 
-    local matches = findGiverObjectsByName(targetName)
+    local lowerTarget = targetName:lower()
+    local matches = cachedGiversByName[lowerTarget]
+    if forceRefresh or not matches or #matches == 0 then
+        matches = rebuildGiverCacheForName(targetName)
+    end
+
     local fired = 0
     for _, obj in ipairs(matches) do
-        local ok = pcall(function()
-            remote:FireServer(obj)
-        end)
-        if ok then
-            fired += 1
+        if obj then
+            local ok = pcall(function()
+                remote:FireServer(obj)
+            end)
+            if ok then
+                fired += 1
+            end
         end
     end
     return fired
@@ -1038,41 +1048,31 @@ local NoclipConnection = nil
 
 playerConfigChan:Toggle("Noclip", false, function(state)
     NoclipEnabled = state
-    if not state and NoclipConnection then
-        NoclipConnection:Disconnect()
-        NoclipConnection = nil
-    elseif state and not NoclipConnection then
+    if not state then
+        if NoclipConnection then
+            NoclipConnection:Disconnect()
+            NoclipConnection = nil
+        end
+        local character = LocalPlayer.Character
+        if character then
+            for _, part in ipairs(character:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = true
+                end
+            end
+        end
+    elseif not NoclipConnection then
         NoclipConnection = RunService.Stepped:Connect(function()
             if not NoclipEnabled then return end
             local character = LocalPlayer.Character
             if not character then return end
-            
+
             for _, part in ipairs(character:GetDescendants()) do
-                if part:IsA("BasePart") then
+                if part:IsA("BasePart") and part.CanCollide then
                     part.CanCollide = false
                 end
             end
         end)
-    end
-end)
-
-RunService.Stepped:Connect(function()
-    if not NoclipEnabled then return end
-    local character = LocalPlayer.Character
-    if not character then return end
-
-    for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("BasePart") and not obj:IsDescendantOf(character) then
-            local nameLower = obj.Name:lower()
-            local isFloor = obj.Position.Y < (character.PrimaryPart and character.PrimaryPart.Position.Y - 2 or 0) and obj.Size.Y < 10
-            local isTruss = obj:IsA("TrussPart") or nameLower:find("truss") or nameLower:find("ladder")
-            
-            if isFloor or isTruss then
-                obj.CanCollide = true
-            else
-                obj.CanCollide = false
-            end
-        end
     end
 end)
 
@@ -1088,7 +1088,7 @@ RunService.Heartbeat:Connect(function()
     local char = LocalPlayer.Character
     if not char then return end
 
-    local hum = char:FindFirstChildWhichIsA("Humanoid")
+    local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum then return end
 
     if hum.Health <= 0 and autoRespawnEnabled then
@@ -1123,6 +1123,10 @@ local wasUnderAura = false
 local undergroundSideSign = 1
 local lastUndergroundSwitch = 0
 
+local cachedKeycards = {}
+local keycardDescConn = nil
+local lastKeycardCacheScan = 0
+
 local selectedFoodItem = "None"
 local autoEatEnabled = false
 local autoEatHealthThreshold = 50
@@ -1132,7 +1136,7 @@ local lastAutoEatTick = 0
 local selectedWeapon = nil
 local weaponCoolingDown = false
 local autoGrabWeaponsEnabled = false
-local autoGrabNextSlot = 1
+local autoGrabRunning = false
 
 local playerNames = {}
 for _, p in ipairs(Players:GetPlayers()) do
@@ -1221,9 +1225,48 @@ end)
 
 combatAurasChan:Seperator()
 
+local function refreshKeycardCache()
+    table.clear(cachedKeycards)
+    if type(getnilinstances) == "function" then
+        pcall(function()
+            for _, obj in ipairs(getnilinstances()) do
+                if obj and obj.Name then
+                    local lname = obj.Name:lower()
+                    if lname == "key card" or lname == "keycard" then
+                        table.insert(cachedKeycards, obj)
+                    end
+                end
+            end
+        end)
+    end
+
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        local lname = obj.Name:lower()
+        if lname == "key card" or lname == "keycard" then
+            table.insert(cachedKeycards, obj)
+        end
+    end
+    lastKeycardCacheScan = tick()
+end
+
 combatAurasChan:Toggle("Keycard Aura", false, function(state)
     keycardAuraEnabled = state
     lastKeycardAuraTick = 0
+    if state then
+        refreshKeycardCache()
+        if not keycardDescConn then
+            keycardDescConn = workspace.DescendantAdded:Connect(function(obj)
+                if not keycardAuraEnabled then return end
+                local lname = obj.Name:lower()
+                if lname == "key card" or lname == "keycard" then
+                    table.insert(cachedKeycards, obj)
+                end
+            end)
+        end
+    elseif keycardDescConn then
+        keycardDescConn:Disconnect()
+        keycardDescConn = nil
+    end
 end)
 
 local function hasGunInBackpackOrChar()
@@ -1414,7 +1457,7 @@ local function grabSelectedSnack(snackName, eatAfterGrab)
         end
 
         task.wait(0.1)
-        fireGiverForName(targetSnack)
+        fireGiverForName(targetSnack, false)
         task.wait(0.15)
 
         if eatAfterGrab then
@@ -1595,14 +1638,25 @@ RunService.Heartbeat:Connect(function()
         end
     end
 
-    if keycardAuraEnabled and now - lastKeycardAuraTick >= 0.35 then
+    if keycardAuraEnabled and now - lastKeycardAuraTick >= 0.6 then
         lastKeycardAuraTick = now
-        fireGiverForName("Key card")
-        fireGiverForName("Keycard")
-        for _, obj in ipairs(workspace:GetDescendants()) do
-            local lname = obj.Name:lower()
-            if lname == "key card" or lname == "keycard" then
-                triggerInteract(obj)
+        if #cachedKeycards == 0 and now - lastKeycardCacheScan >= 5 then
+            refreshKeycardCache()
+        end
+        local remote = GiverPressed or (ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("GiverPressed"))
+        for i = #cachedKeycards, 1, -1 do
+            local obj = cachedKeycards[i]
+            if not obj then
+                table.remove(cachedKeycards, i)
+            else
+                if remote and remote:IsA("RemoteEvent") then
+                    pcall(function()
+                        remote:FireServer(obj)
+                    end)
+                end
+                if obj:IsDescendantOf(workspace) then
+                    triggerInteract(obj)
+                end
             end
         end
     end
@@ -2545,22 +2599,139 @@ weaponTeleportsChan:Dropdown(
 
 weaponTeleportsChan:Seperator()
 
+local function countOwnedGuns()
+    local char = LocalPlayer.Character
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    local count = 0
+
+    local function countInContainer(container)
+        if not container then return end
+        for _, item in ipairs(container:GetChildren()) do
+            if item:IsA("Tool") then
+                local name = item.Name:lower()
+                if name:find("remington") or name:find("ak") or name:find("m4") or name:find("m700") or name:find("mp5") or name:find("fal") then
+                    count += 1
+                end
+            end
+        end
+    end
+
+    countInContainer(char)
+    countInContainer(backpack)
+    return count
+end
+
+local function waitForAliveCharacter()
+    while autoGrabWeaponsEnabled do
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if char and hrp and hum and hum.Health > 0 then
+            return char, hrp, hum
+        end
+        task.wait(0.2)
+    end
+    return nil, nil, nil
+end
+
+local function grabGunAndReturnNow(hrp, hum, targetPos, returnCF)
+    if not hrp or not hum or hum.Health <= 0 then return false end
+
+    if hum then
+        hum.Sit = false
+        hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
+        hum.PlatformStand = true
+        hum.AutoRotate = false
+    end
+
+    for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.CanCollide = false
+        end
+    end
+
+    favenAI:Try("GrabGunCycle", function()
+        local tweenInfo = TweenInfo.new(0.05, Enum.EasingStyle.Linear)
+        local tweenTo = TweenService:Create(hrp, tweenInfo, {CFrame = CFrame.new(targetPos)})
+        tweenTo:Play()
+        tweenTo.Completed:Wait()
+
+        task.wait(0.25)
+
+        local tweenBack = TweenService:Create(hrp, tweenInfo, {CFrame = returnCF})
+        tweenBack:Play()
+        tweenBack.Completed:Wait()
+    end, false, "grab_gun_err")
+
+    fixCharacterState()
+    return true
+end
+
+local function runAutoGrabSequence()
+    if autoGrabRunning then return end
+    autoGrabRunning = true
+
+    favenAI:Try("AutoGrabSequence", function()
+        while autoGrabWeaponsEnabled do
+            local char, hrp, hum = waitForAliveCharacter()
+            if not autoGrabWeaponsEnabled or not char or not hrp or not hum then
+                break
+            end
+
+            local gunCount = countOwnedGuns()
+            if gunCount < 2 then
+                local isCrim = (LocalPlayer.Team and LocalPlayer.Team.Name == "Criminals")
+                    or ((hrp.Position - Vector3.new(-943, 94, 2056)).Magnitude < (hrp.Position - Vector3.new(868, 40, 2342)).Magnitude)
+                local pos1 = isCrim
+                    and (ownsGamePass(1443271) and Vector3.new(-902, 91, 2047) or Vector3.new(-931, 91, 2039))
+                    or (ownsGamePass(643697197) and Vector3.new(847, 97, 2229) or Vector3.new(813, 97, 2229))
+                local pos2 = isCrim and Vector3.new(-938, 91, 2039) or Vector3.new(820, 97, 2229)
+
+                local startCF = hrp.CFrame
+                weaponCoolingDown = true
+
+                if gunCount == 0 then
+                    grabGunAndReturnNow(hrp, hum, pos1, startCF)
+                    task.wait(1.5)
+
+                    if autoGrabWeaponsEnabled then
+                        local curChar = LocalPlayer.Character
+                        local curHrp = curChar and curChar:FindFirstChild("HumanoidRootPart")
+                        local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
+                        if curChar and curHrp and curHum and curHum.Health > 0 and countOwnedGuns() == 0 then
+                            grabGunAndReturnNow(curHrp, curHum, pos2, startCF)
+                        end
+                    end
+                elseif gunCount == 1 then
+                    task.wait(1.5)
+                    if autoGrabWeaponsEnabled then
+                        local curChar = LocalPlayer.Character
+                        local curHrp = curChar and curChar:FindFirstChild("HumanoidRootPart")
+                        local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
+                        if curChar and curHrp and curHum and curHum.Health > 0 and countOwnedGuns() < 2 then
+                            grabGunAndReturnNow(curHrp, curHum, pos2, startCF)
+                        end
+                    end
+                end
+
+                task.delay(3.2, function()
+                    weaponCoolingDown = false
+                end)
+            end
+
+            task.wait(0.5)
+        end
+    end, false, "autograb_loop_err")
+
+    weaponCoolingDown = false
+    autoGrabRunning = false
+end
+
 weaponTeleportsChan:Toggle("Auto Grab Weapons", false, function(state)
     autoGrabWeaponsEnabled = state
-    if state and not weaponCoolingDown then
-        task.spawn(function()
-            if hasGunInBackpackOrChar() and autoGrabNextSlot == 1 then
-                autoGrabNextSlot = 2
-            end
-            local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-            if not hrp then return end
-            local isCrim = (LocalPlayer.Team and LocalPlayer.Team.Name == "Criminals") or ((hrp.Position - Vector3.new(-943, 94, 2056)).Magnitude < (hrp.Position - Vector3.new(868, 40, 2342)).Magnitude)
-            local pos1 = isCrim and (ownsGamePass(1443271) and Vector3.new(-902, 91, 2047) or Vector3.new(-931, 91, 2039)) or (ownsGamePass(643697197) and Vector3.new(847, 97, 2229) or Vector3.new(813, 97, 2229))
-            local pos2 = isCrim and Vector3.new(-938, 91, 2039) or Vector3.new(820, 97, 2229)
-            local chosenPos = (autoGrabNextSlot == 1) and pos1 or pos2
-            autoGrabNextSlot = (autoGrabNextSlot == 1) and 2 or 1
-            grabSingleGunAtPosition(chosenPos)
-        end)
+    if state then
+        task.spawn(runAutoGrabSequence)
     end
 end)
 
@@ -2573,30 +2744,6 @@ weaponTeleportsChan:Button("Grab Guns", function()
         task.spawn(function()
             grabSingleGunAtPosition(targetPos)
         end)
-    end
-end)
-
-task.spawn(function()
-    while true do
-        task.wait(0.5)
-        if autoGrabWeaponsEnabled and not weaponCoolingDown then
-            local char = LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            if char and hrp and hum and hum.Health > 0 then
-                local isCrim = (LocalPlayer.Team and LocalPlayer.Team.Name == "Criminals") or ((hrp.Position - Vector3.new(-943, 94, 2056)).Magnitude < (hrp.Position - Vector3.new(868, 40, 2342)).Magnitude)
-                local pos1 = isCrim and (ownsGamePass(1443271) and Vector3.new(-902, 91, 2047) or Vector3.new(-931, 91, 2039)) or (ownsGamePass(643697197) and Vector3.new(847, 97, 2229) or Vector3.new(813, 97, 2229))
-                local pos2 = isCrim and Vector3.new(-938, 91, 2039) or Vector3.new(820, 97, 2229)
-
-                if not hasGunInBackpackOrChar() then
-                    autoGrabNextSlot = 1
-                    grabSingleGunAtPosition(pos1)
-                elseif autoGrabNextSlot == 2 then
-                    autoGrabNextSlot = 1
-                    grabSingleGunAtPosition(pos2)
-                end
-            end
-        end
     end
 end)
 
