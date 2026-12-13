@@ -3,6 +3,7 @@
 -- Credits | dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb | favenAI built-in assistant
 
 
+
 local DiscordLib = loadstring(game:HttpGet"https://raw.githubusercontent.com/dawid-scripts/UI-Libs/main/discord%20lib.txt")()
 
 local win = DiscordLib:Window("faven.lua")
@@ -45,7 +46,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local MarketplaceService = game:GetService("MarketplaceService")
 local Lighting = game:GetService("Lighting")
-local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local GunRemotes = ReplicatedStorage:FindFirstChild("GunRemotes")
 local ShootEvent = GunRemotes and GunRemotes:FindFirstChild("ShootEvent")
@@ -449,38 +449,6 @@ local function ownsGamePass(passId)
     return ok and result or false
 end
 
-local function activateEquippedTool(tool)
-    if not tool or not tool:IsA("Tool") then return end
-
-    pcall(function()
-        tool:Activate()
-    end)
-
-    if type(getconnections) == "function" and tool.Activated then
-        pcall(function()
-            for _, conn in ipairs(getconnections(tool.Activated)) do
-                if conn.Function then
-                    task.spawn(conn.Function)
-                end
-            end
-        end)
-    end
-
-    if type(mouse1click) == "function" then
-        pcall(mouse1click)
-    else
-        pcall(function()
-            local cam = workspace.CurrentCamera
-            local cx = cam and (cam.ViewportSize.X * 0.5) or 500
-            local cy = cam and (cam.ViewportSize.Y * 0.5) or 500
-            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
-            task.defer(function()
-                VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
-            end)
-        end)
-    end
-end
-
 local function triggerInteract(partOrChar)
     if not partOrChar then return end
     favenAI:Try("InteractWithItem", function()
@@ -488,16 +456,14 @@ local function triggerInteract(partOrChar)
         local interactRemote = InteractWithItem or (remotes and remotes:FindFirstChild("InteractWithItem"))
         if interactRemote then
             if interactRemote:IsA("RemoteFunction") then
-                interactRemote:InvokeServer(partOrChar)
+                task.spawn(function()
+                    pcall(function()
+                        interactRemote:InvokeServer(partOrChar)
+                    end)
+                end)
             elseif interactRemote:IsA("RemoteEvent") then
                 interactRemote:FireServer(partOrChar)
             end
-        end
-
-        local wsRemote = workspace:FindFirstChild("Remote")
-        local arrestRemote = wsRemote and wsRemote:FindFirstChild("arrest")
-        if arrestRemote and arrestRemote:IsA("RemoteFunction") then
-            arrestRemote:InvokeServer(partOrChar)
         end
     end, false, "interact_err")
 end
@@ -552,6 +518,60 @@ local function fireGiverForName(targetName, forceRefresh)
         end
     end
     return fired
+end
+
+local function fireArrestRemotes(targetPlr, targetChar, cuffTool)
+    if not targetPlr and not targetChar then return end
+    favenAI:Try("ArrestRemote", function()
+        local targetPart = targetChar and (targetChar:FindFirstChild("Torso") or targetChar:FindFirstChild("UpperTorso") or targetChar:FindFirstChild("HumanoidRootPart") or targetChar:FindFirstChild("Head"))
+
+        local wsRemote = workspace:FindFirstChild("Remote")
+        local arrestRemote = wsRemote and wsRemote:FindFirstChild("arrest")
+        if arrestRemote then
+            if arrestRemote:IsA("RemoteFunction") then
+                task.spawn(function()
+                    if targetPart then pcall(function() arrestRemote:InvokeServer(targetPart) end) end
+                    if targetChar then pcall(function() arrestRemote:InvokeServer(targetChar) end) end
+                    if targetPlr then pcall(function() arrestRemote:InvokeServer(targetPlr) end) end
+                end)
+            elseif arrestRemote:IsA("RemoteEvent") then
+                if targetPart then arrestRemote:FireServer(targetPart) end
+                if targetChar then arrestRemote:FireServer(targetChar) end
+                if targetPlr then arrestRemote:FireServer(targetPlr) end
+            end
+        end
+
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local interactRemote = InteractWithItem or (remotes and remotes:FindFirstChild("InteractWithItem"))
+        if interactRemote then
+            if interactRemote:IsA("RemoteFunction") then
+                task.spawn(function()
+                    if targetPart then pcall(function() interactRemote:InvokeServer(targetPart) end) end
+                    if targetChar then pcall(function() interactRemote:InvokeServer(targetChar) end) end
+                    if targetPlr then pcall(function() interactRemote:InvokeServer(targetPlr) end) end
+                end)
+            elseif interactRemote:IsA("RemoteEvent") then
+                if targetPart then interactRemote:FireServer(targetPart) end
+                if targetChar then interactRemote:FireServer(targetChar) end
+                if targetPlr then interactRemote:FireServer(targetPlr) end
+            end
+        end
+
+        if cuffTool then
+            for _, desc in ipairs(cuffTool:GetDescendants()) do
+                if desc:IsA("RemoteEvent") then
+                    if targetPart then desc:FireServer(targetPart) end
+                    if targetChar then desc:FireServer(targetChar) end
+                    if targetPlr then desc:FireServer(targetPlr) end
+                elseif desc:IsA("RemoteFunction") then
+                    task.spawn(function()
+                        if targetPart then pcall(function() desc:InvokeServer(targetPart) end) end
+                        if targetPlr then pcall(function() desc:InvokeServer(targetPlr) end) end
+                    end)
+                end
+            end
+        end
+    end, false, "arrest_remote_err")
 end
 
 local function equipArrestTool(char)
@@ -1112,6 +1132,7 @@ local originalPositionBeforeTarget = nil
 local isExecutingTargetAction = false
 local lastMeleeFire = 0
 local lastInteractInvoke = 0
+local lastAutoKillFire = 0
 
 local fistAuraEnabled = false
 local arrestAuraEnabled = false
@@ -1402,10 +1423,13 @@ local function consumeSnackTool(char, snackTool)
     if not char or not snackTool then return false end
     snackTool.Parent = char
     task.wait(0.08)
-    activateEquippedTool(snackTool)
+    pcall(function()
+        snackTool:Activate()
+    end)
     local remote = SnackEatenRemote or (ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("Snack") and ReplicatedStorage.Remotes.Snack:FindFirstChild("SnackEaten"))
     if remote and remote:IsA("RemoteEvent") then
         pcall(function()
+            remote:FireServer(snackTool)
             remote:FireServer()
         end)
     end
@@ -1715,15 +1739,7 @@ RunService.Heartbeat:Connect(function()
                 if now - lastArrestAuraInvoke >= 0.14 then
                     lastArrestAuraInvoke = now
                     local cuffTool = equipArrestTool(char)
-                    local pPart = closestArrestChar:FindFirstChild("Torso") or closestArrestChar:FindFirstChild("UpperTorso") or closestArrestChar:FindFirstChild("Head") or closestArrestRoot
-                    local cam = workspace.CurrentCamera
-                    if cam and pPart then
-                        cam.CFrame = CFrame.new(cam.CFrame.Position, pPart.Position)
-                    end
-                    if cuffTool then
-                        activateEquippedTool(cuffTool)
-                    end
-                    triggerInteract(pPart or closestArrestChar)
+                    fireArrestRemotes(closestArrestPlr, closestArrestChar, cuffTool)
                 end
             end
         end
@@ -1739,6 +1755,11 @@ RunService.Heartbeat:Connect(function()
         return
     end
 
+    if not autoFistEnabled and not autoKillEnabled and not autoArrestEnabled then
+        resetTargetState(char)
+        return
+    end
+
     if not selectedTargetPlayer or not selectedTargetPlayer.Parent or not selectedTargetPlayer.Character then
         resetTargetState(char)
         return
@@ -1748,7 +1769,6 @@ RunService.Heartbeat:Connect(function()
     local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
     local targetHrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
     local targetTorso = targetChar and (targetChar:FindFirstChild("Torso") or targetChar:FindFirstChild("UpperTorso") or targetHrp)
-    local targetHead = targetChar and targetChar:FindFirstChild("Head")
 
     if not targetHum or not targetHrp or not targetTorso or targetHum.Health <= 0 then
         if autoResetEnabled and hum and hum.Health > 0 then
@@ -1800,7 +1820,10 @@ RunService.Heartbeat:Connect(function()
             getBestWeapon()
         end
 
-        fireWeaponAtPart(char, targetTorso)
+        if now - lastAutoKillFire >= getTargetDelay() then
+            lastAutoKillFire = now
+            fireWeaponAtPart(char, targetTorso)
+        end
     elseif autoArrestEnabled then
         for _, part in ipairs(char:GetDescendants()) do
             if part:IsA("BasePart") then
@@ -1814,14 +1837,7 @@ RunService.Heartbeat:Connect(function()
         local cuffTool = equipArrestTool(char)
         if now - lastInteractInvoke >= 0.14 then
             lastInteractInvoke = now
-            local cam = workspace.CurrentCamera
-            if cam and targetTorso then
-                cam.CFrame = CFrame.new(cam.CFrame.Position, targetTorso.Position)
-            end
-            if cuffTool then
-                activateEquippedTool(cuffTool)
-            end
-            triggerInteract(targetTorso or targetHead or targetHrp)
+            fireArrestRemotes(selectedTargetPlayer, targetChar, cuffTool)
         end
     end
 
@@ -2072,8 +2088,9 @@ end)
 
 local flingTargetPlayer = nil
 local flingToggleEnabled = false
-local flingPredictionScale = 0.22
+local flingPredictionScale = 0.16
 local flingConn = nil
+local flingStepConn = nil
 local savedFlingCFrame = nil
 local flingDropdown = nil
 
@@ -2137,11 +2154,67 @@ local function getClosestCarSpawner(fromPos)
     return bestItem, bestPos
 end
 
+local function findAvailableVehicleSeat(nearPos, maxDist)
+    local bestSeat = nil
+    local bestDist = maxDist or 60
+    local carContainer = workspace:FindFirstChild("CarContainer")
+
+    if carContainer then
+        for _, car in ipairs(carContainer:GetChildren()) do
+            local s = car:FindFirstChildWhichIsA("VehicleSeat", true)
+            if s and not s.Occupant then
+                local d = (s.Position - nearPos).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    bestSeat = s
+                end
+            end
+        end
+    end
+
+    if not bestSeat then
+        for _, v in ipairs(workspace:GetDescendants()) do
+            if v:IsA("VehicleSeat") and not v.Occupant then
+                local d = (v.Position - nearPos).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    bestSeat = v
+                end
+            end
+        end
+    end
+
+    return bestSeat
+end
+
+local function sitInSeat(hum, root, seat)
+    if not hum or not root or not seat then return false end
+    hum.Sit = false
+    hum.PlatformStand = false
+    root.CFrame = seat.CFrame + Vector3.new(0, 2.2, 0)
+    task.wait(0.05)
+    pcall(function()
+        seat:Sit(hum)
+    end)
+    for _ = 1, 10 do
+        if hum.SeatPart == seat or seat.Occupant == hum then
+            return true
+        end
+        task.wait(0.05)
+    end
+    return hum.SeatPart ~= nil
+end
+
 local function spawnAndEnterCar()
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not char or not root or not hum then return false end
+
+    local existingSeat = findAvailableVehicleSeat(root.Position, 50)
+    if existingSeat and sitInSeat(hum, root, existingSeat) then
+        return true
+    end
 
     local spawner, spawnerPos = getClosestCarSpawner(root.Position)
     if not spawner or not spawnerPos then
@@ -2174,52 +2247,17 @@ local function spawnAndEnterCar()
         favenAI:Log("WARN", "Car spawner is on cooldown.", true, "spawner_cd")
     end
 
-    task.wait(0.6)
-
-    local seat = nil
-    local carContainer = workspace:FindFirstChild("CarContainer")
-    if carContainer then
-        local newestDist = math.huge
-        for _, car in ipairs(carContainer:GetChildren()) do
-            local s = car:FindFirstChildWhichIsA("VehicleSeat", true)
-            if s and not s.Occupant then
-                local d = (s.Position - root.Position).Magnitude
-                if d < newestDist then
-                    newestDist = d
-                    seat = s
-                end
-            end
-        end
-    end
-
-    if not seat then
-        for _, v in ipairs(workspace:GetDescendants()) do
-            if v:IsA("VehicleSeat") and not v.Occupant then
-                if (v.Position - root.Position).Magnitude < 45 then
-                    seat = v
-                    break
-                end
-            end
-        end
-    end
-
+    task.wait(0.65)
+    local seat = findAvailableVehicleSeat(root.Position, 65)
     if seat then
-        hum.Sit = false
-        task.wait(0.05)
-        root.CFrame = seat.CFrame + Vector3.new(0, 2.5, 0)
-        task.wait(0.1)
-        pcall(function()
-            seat:Sit(hum)
-        end)
-        task.wait(0.2)
-        return true
+        return sitInSeat(hum, root, seat)
     end
 
     return false
 end
 
-local function getSeatedVehicleRoot(char)
-    if not char then return nil end
+local function getSeatedVehicleModelAndRoot(char)
+    if not char then return nil, nil end
     local hum = char:FindFirstChildOfClass("Humanoid")
     local seat = hum and hum.SeatPart
 
@@ -2232,7 +2270,9 @@ local function getSeatedVehicleRoot(char)
         end
     end
 
-    if not seat then return char:FindFirstChild("HumanoidRootPart") end
+    if not seat then
+        return nil, char:FindFirstChild("HumanoidRootPart")
+    end
 
     local carContainer = workspace:FindFirstChild("CarContainer")
     local car = seat
@@ -2240,16 +2280,40 @@ local function getSeatedVehicleRoot(char)
         car = car.Parent
     end
 
-    if car and car:IsA("Model") and car.PrimaryPart then
-        return car.PrimaryPart
+    if car and car:IsA("Model") then
+        local root = car.PrimaryPart or seat.AssemblyRootPart or seat
+        return car, root
     end
-    return seat.AssemblyRootPart or seat
+
+    return nil, seat.AssemblyRootPart or seat
+end
+
+local function setVehicleNoCollide(carModel, char, enabled)
+    local collideVal = not enabled
+    if carModel then
+        for _, part in ipairs(carModel:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = collideVal
+            end
+        end
+    end
+    if char then
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = collideVal
+            end
+        end
+    end
 end
 
 local function stopFlingLoop(restorePos)
     if flingConn then
         flingConn:Disconnect()
         flingConn = nil
+    end
+    if flingStepConn then
+        flingStepConn:Disconnect()
+        flingStepConn = nil
     end
 
     local char = LocalPlayer.Character
@@ -2266,8 +2330,23 @@ local function stopFlingLoop(restorePos)
         end
     end
 
+    local carContainer = workspace:FindFirstChild("CarContainer")
+    if carContainer then
+        for _, car in ipairs(carContainer:GetChildren()) do
+            for _, part in ipairs(car:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = true
+                    local bav = part:FindFirstChild("FavenSpinForce")
+                    if bav then bav:Destroy() end
+                end
+            end
+        end
+    end
+
     if restorePos and savedFlingCFrame and root then
         pcall(function()
+            if hum then hum.Sit = false end
+            task.wait(0.03)
             root.CFrame = savedFlingCFrame
             root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
             root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
@@ -2305,14 +2384,13 @@ local function startFlingLoop()
     favenAI:Log("INFO", "Spawning car & flinging " .. flingTargetPlayer.Name, true, "fling_start")
 
     task.spawn(function()
-        local hasSeat = (hum.SeatPart ~= nil)
-        if not hasSeat then
+        if not hum.SeatPart then
             spawnAndEnterCar()
         end
 
         if not flingToggleEnabled then return end
 
-        flingConn = RunService.Heartbeat:Connect(function()
+        local function applyFlingStep()
             if not flingToggleEnabled then
                 stopFlingLoop(true)
                 return
@@ -2339,33 +2417,32 @@ local function startFlingLoop()
                 return
             end
 
-            for _, part in ipairs(curChar:GetDescendants()) do
-                if part:IsA("BasePart") then
-                    part.CanCollide = false
-                end
-            end
-
-            local strikePart = getSeatedVehicleRoot(curChar)
+            local carModel, strikePart = getSeatedVehicleModelAndRoot(curChar)
             if not strikePart then return end
 
+            setVehicleNoCollide(carModel, curChar, true)
+
             local predictedPos = tRoot.Position + (tRoot.AssemblyLinearVelocity * flingPredictionScale)
-            local targetCF = CFrame.new(predictedPos) * CFrame.Angles(tick() * 25, tick() * 35, 0)
+            local spinAngle = tick() * 18
+            local targetCF = CFrame.new(predictedPos) * CFrame.Angles(0, spinAngle, spinAngle * 0.5)
 
             local bav = strikePart:FindFirstChild("FavenSpinForce")
             if not bav then
                 bav = Instance.new("BodyAngularVelocity")
                 bav.Name = "FavenSpinForce"
-                bav.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
-                bav.P = math.huge
+                bav.MaxTorque = Vector3.new(1e7, 1e7, 1e7)
+                bav.P = 1e5
                 bav.Parent = strikePart
             end
 
-            bav.AngularVelocity = Vector3.new(500000, 500000, 500000)
-            strikePart.CanCollide = false
+            bav.AngularVelocity = Vector3.new(2500, 9500, 2500)
             strikePart.CFrame = targetCF
-            strikePart.AssemblyAngularVelocity = Vector3.new(500000, 500000, 500000)
-            strikePart.AssemblyLinearVelocity = (tRoot.CFrame.LookVector * 250000) + Vector3.new(0, 200000, 0)
-        end)
+            strikePart.AssemblyAngularVelocity = Vector3.new(2500, 9500, 2500)
+            strikePart.AssemblyLinearVelocity = (tRoot.CFrame.LookVector * 450) + Vector3.new(0, 350, 0)
+        end
+
+        flingStepConn = RunService.Stepped:Connect(applyFlingStep)
+        flingConn = RunService.Heartbeat:Connect(applyFlingStep)
     end)
 end
 
@@ -2786,20 +2863,68 @@ end)
 aimSettingsChannel:Seperator()
 
 local triggerbotEnabled = false
+local lastTriggerbotFire = 0
+
 aimSettingsChannel:Toggle("Triggerbot", false, function(state)
     triggerbotEnabled = state
 end)
 
-RunService.RenderStepped:Connect(function()
-    if triggerbotEnabled then
-        local char = LocalPlayer.Character
-        local mouse = LocalPlayer:GetMouse()
-        local target = mouse.Target
-        if char and target and target.Parent then
-            local enemyPlr = Players:GetPlayerFromCharacter(target.Parent)
-            if enemyPlr and IsValidTarget(enemyPlr, true) then
-                fireWeaponAtPart(char, target)
+local function hasLineOfSight(camPos, targetPart, targetChar)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local ignore = {}
+    if LocalPlayer.Character then
+        table.insert(ignore, LocalPlayer.Character)
+    end
+    params.FilterDescendantsInstances = ignore
+
+    local direction = targetPart.Position - camPos
+    local result = workspace:Raycast(camPos, direction, params)
+    if not result then
+        return true
+    end
+    return result.Instance and result.Instance:IsDescendantOf(targetChar)
+end
+
+local function getClosestEnemyInVision(cam)
+    if not cam then return nil end
+    local viewportCenter = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+    local bestPart = nil
+    local bestDist = math.huge
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if IsValidTarget(plr, true) and plr.Character then
+            local aimPart = plr.Character:FindFirstChild("Head") or plr.Character:FindFirstChild("Torso") or plr.Character:FindFirstChild("UpperTorso")
+            if aimPart then
+                local screenPos, onScreen = cam:WorldToViewportPoint(aimPart.Position)
+                if onScreen and screenPos.Z > 0 and hasLineOfSight(cam.CFrame.Position, aimPart, plr.Character) then
+                    local distFromCenter = (Vector2.new(screenPos.X, screenPos.Y) - viewportCenter).Magnitude
+                    if distFromCenter < bestDist then
+                        bestDist = distFromCenter
+                        bestPart = aimPart
+                    end
+                end
             end
+        end
+    end
+
+    return bestPart
+end
+
+RunService.RenderStepped:Connect(function()
+    if not triggerbotEnabled then return end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not hum or hum.Health <= 0 then return end
+
+    local cam = workspace.CurrentCamera
+    local aimPart = getClosestEnemyInVision(cam)
+    if aimPart then
+        cam.CFrame = CFrame.new(cam.CFrame.Position, aimPart.Position)
+        local now = tick()
+        if now - lastTriggerbotFire >= getTargetDelay() then
+            lastTriggerbotFire = now
+            fireWeaponAtPart(char, aimPart)
         end
     end
 end)
