@@ -1,6 +1,6 @@
 -- Prison Life
 -- Made by hellamane 3/16/26 7:52 PM
--- Credits | dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb | favenAI built-in assistant
+-- Credits | dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb | faven.lua hub
 
 local DiscordLib = loadstring(game:HttpGet"https://raw.githubusercontent.com/dawid-scripts/UI-Libs/main/discord%20lib.txt")()
 
@@ -11,8 +11,8 @@ local welcomeChan = homeServer:Channel("Welcome")
 
 welcomeChan:Label("Welcome to faven.lua!")
 welcomeChan:Label("Game: Prison Life")
-welcomeChan:Label("Status: Active & High-UNC AI-Assisted")
-welcomeChan:Label("Created by hellamane | Powered by favenAI")
+welcomeChan:Label("Status: Active & High-UNC")
+welcomeChan:Label("Created by hellamane")
 
 local playersServer = win:Server("Players", "")
 local playerConfigChan = playersServer:Channel("Player Configurations")
@@ -66,16 +66,21 @@ local function sendBadgeNotification(title, text)
     end)
 end
 
-local weaponFireRate = 15
-local autoFastFireEnabled = false
-local autoReloadKeyEnabled = false
-local wallbangAnywhereEnabled = false
-local cachedWeaponTables = {}
-local lastGcScanTime = 0
-local lastAutoReloadPress = 0
+local state = {
+    weaponFireRate = 15,
+    autoFastFireEnabled = false,
+    autoReloadKeyEnabled = false,
+    wallbangAnywhereEnabled = false,
+    cachedWeaponTables = {},
+    lastGcScanTime = 0,
+    lastAutoReloadPress = 0,
+    logs = {},
+    maxLogs = 75,
+    lastWarnTime = {}
+}
 
 local function getTargetDelay()
-    return math.clamp(1 / math.max(weaponFireRate, 1), 0.01, 0.25)
+    return math.clamp(1 / math.max(state.weaponFireRate, 1), 0.01, 0.25)
 end
 
 local function isFireKey(k)
@@ -147,11 +152,13 @@ local function patchWeaponTable(tbl, doReload, doFireRate, doAuto)
                     changed += 1
                 end
             end
-        elseif type(v) == "string" and doAuto and isAutoKey(k) then
-            local vl = v:lower()
-            if vl ~= "auto" and vl ~= "automatic" then
-                if writeTableValue(tbl, k, "Auto") then
-                    changed += 1
+        elseif type(v) == "string" then
+            if doAuto and isAutoKey(k) then
+                local vl = v:lower()
+                if vl ~= "auto" and vl ~= "automatic" then
+                    if writeTableValue(tbl, k, "Auto") then
+                        changed += 1
+                    end
                 end
             end
         end
@@ -162,12 +169,12 @@ end
 
 local function scanHighUncGc(forceScan)
     local now = tick()
-    if not forceScan and (now - lastGcScanTime) < 4 then
+    if not forceScan and (now - state.lastGcScanTime) < 4 then
         return
     end
-    lastGcScanTime = now
+    state.lastGcScanTime = now
 
-    table.clear(cachedWeaponTables)
+    table.clear(state.cachedWeaponTables)
 
     if type(getgc) ~= "function" then
         return
@@ -190,7 +197,7 @@ local function scanHighUncGc(forceScan)
                         end
                     end
                     if fieldCount >= 2 then
-                        table.insert(cachedWeaponTables, obj)
+                        table.insert(state.cachedWeaponTables, obj)
                     end
                 end
             end
@@ -199,27 +206,24 @@ local function scanHighUncGc(forceScan)
 end
 
 local favenAI = {
-    Name = "favenAI",
-    Father = "hellamane",
-    Logs = {},
-    MaxLogs = 75,
-    LastWarnTime = {}
+    Name = "faven.lua",
+    Father = "hellamane"
 }
 
 function favenAI:Log(level, message, notify, throttleKey)
     local now = tick()
     if throttleKey then
-        local last = self.LastWarnTime[throttleKey]
+        local last = state.lastWarnTime[throttleKey]
         if last and now - last < 4 then
             return
         end
-        self.LastWarnTime[throttleKey] = now
+        state.lastWarnTime[throttleKey] = now
     end
 
     local entry = string.format("[%s][%s] %s", os.date("%X"), level, tostring(message))
-    table.insert(self.Logs, entry)
-    if #self.Logs > self.MaxLogs then
-        table.remove(self.Logs, 1)
+    table.insert(state.logs, entry)
+    if #state.logs > state.maxLogs then
+        table.remove(state.logs, 1)
     end
 
     if level == "ERROR" then
@@ -255,24 +259,20 @@ function favenAI:InspectTool(tool)
         end
     end
 
-    local report = {
-        Name = tool.Name,
-        AmmoValues = {},
-        Modules = {},
-        Remotes = {},
-        Attributes = attrCount
-    }
+    local valsCount = 0
+    local modsCount = 0
+    local remotesCount = 0
 
     for _, desc in ipairs(tool:GetDescendants()) do
         if desc:IsA("IntValue") or desc:IsA("NumberValue") or desc:IsA("BoolValue") then
             local lname = desc.Name:lower()
             if lname:find("ammo") or lname:find("clip") or lname:find("mag") or lname:find("reload") or lname:find("rate") or lname:find("cooldown") or lname:find("debounce") then
-                table.insert(report.AmmoValues, desc)
+                valsCount += 1
             end
         elseif desc:IsA("ModuleScript") then
-            table.insert(report.Modules, desc)
+            modsCount += 1
         elseif desc:IsA("RemoteEvent") or desc:IsA("RemoteFunction") then
-            table.insert(report.Remotes, desc)
+            remotesCount += 1
         end
     end
 
@@ -282,16 +282,16 @@ function favenAI:InspectTool(tool)
         "INFO",
         string.format(
             "Tool '%s': %d vals, %d attrs, %d mods, %d gc-tbls",
-            report.Name,
-            #report.AmmoValues,
-            report.Attributes,
-            #report.Modules,
-            #cachedWeaponTables
+            tool.Name,
+            valsCount,
+            attrCount,
+            modsCount,
+            #state.cachedWeaponTables
         ),
         true
     )
 
-    return report
+    return remotesCount
 end
 
 function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc, doAuto)
@@ -369,7 +369,7 @@ function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc, doAuto)
 
     scanHighUncGc(forceGc)
 
-    for _, tbl in ipairs(cachedWeaponTables) do
+    for _, tbl in ipairs(state.cachedWeaponTables) do
         if type(tbl) == "table" then
             totalChanges += patchWeaponTable(tbl, doReload, doFireRate, doAuto)
         end
@@ -378,7 +378,7 @@ function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc, doAuto)
     if totalChanges == 0 then
         self:Log("WARN", "No mutable gun tables matched; server may lock stats.", true, "server_gun_stats")
     else
-        self:Log("OK", string.format("Patched %d value(s) (%d RPS).", totalChanges, weaponFireRate), true, "wmod_ok")
+        self:Log("OK", string.format("Patched %d value(s) (%d RPS).", totalChanges, state.weaponFireRate), true, "wmod_ok")
     end
 end
 
@@ -422,19 +422,19 @@ local function pressReloadKeyR()
 end
 
 function favenAI:PrintDiagnostics()
-    print("=== favenAI Diagnostic Report (Father: " .. self.Father .. ") ===")
-    if #self.Logs == 0 then
+    print("=== faven.lua Diagnostic Report ===")
+    if #state.logs == 0 then
         print("No logs recorded yet.")
         sendBadgeNotification(self.Name, "No logs recorded yet.")
         return
     end
-    for _, line in ipairs(self.Logs) do
+    for _, line in ipairs(state.logs) do
         print(line)
     end
-    sendBadgeNotification(self.Name, "Printed " .. #self.Logs .. " logs to console.")
+    sendBadgeNotification(self.Name, "Printed " .. #state.logs .. " logs to console.")
 end
 
-favenAI:Log("OK", "favenAI High-UNC initialized.", false)
+favenAI:Log("OK", "faven.lua initialized.", false)
 
 local function ownsGamePass(passId)
     local ok, result = favenAI:Try("GamePassCheck:" .. tostring(passId), function()
@@ -624,6 +624,10 @@ local function invokeArrestPlayerRemote(targetPlr, durationArg)
         return false, nil
     end
 
+    if not isInmateOrCriminal(targetPlr) then
+        return false, nil
+    end
+
     local ok, result = pcall(function()
         return table.pack(arrestRemote:InvokeServer(targetPlr, durationArg or 1))
     end)
@@ -751,89 +755,106 @@ local function fireWeaponAtPart(char, targetPart)
     end, false, "weapon_fire_err")
 end
 
-local HitboxEnabled = false
-local Connections = {}
-local OriginalSizes = {}
+do
+    local hitboxEnabled = false
+    local connections = {}
+    local originalSizes = {}
 
-local function enlargeHitboxes(char)
-    if not HitboxEnabled then return end
+    local function enlargeHitboxes(char)
+        if not hitboxEnabled then return end
 
-    local parts = {
-        "Head",
-        "Torso",
-        "Left Arm",
-        "Right Arm",
-        "Left Leg",
-        "Right Leg"
-    }
+        local parts = {
+            "Head",
+            "Torso",
+            "Left Arm",
+            "Right Arm",
+            "Left Leg",
+            "Right Leg"
+        }
 
-    for _, name in ipairs(parts) do
-        local part = char:FindFirstChild(name)
-        if part and part:IsA("BasePart") then
-            if not OriginalSizes[part] then
-                OriginalSizes[part] = part.Size
+        for _, name in ipairs(parts) do
+            local part = char:FindFirstChild(name)
+            if part and part:IsA("BasePart") then
+                if not originalSizes[part] then
+                    originalSizes[part] = part.Size
+                end
+
+                part.Size = Vector3.new(8, 8, 8)
+                part.Transparency = 0.8
+                part.CanCollide = false
+                part.Massless = true
             end
-
-            part.Size = Vector3.new(8, 8, 8)
-            part.Transparency = 0.8
-            part.CanCollide = false
-            part.Massless = true
         end
     end
-end
 
-local function restoreHitboxes(char)
-    for part, size in pairs(OriginalSizes) do
-        if part and part.Parent then
-            part.Size = size
-            part.Transparency = 0
+    local function restoreHitboxes(char)
+        for part, size in pairs(originalSizes) do
+            if part and part.Parent then
+                part.Size = size
+                part.Transparency = 0
+            end
+        end
+        for k in pairs(originalSizes) do
+            originalSizes[k] = nil
         end
     end
-    OriginalSizes = {}
-end
 
-local function setupPlayer(plr)
-    if plr == LocalPlayer then return end
+    local function setupPlayer(plr)
+        if plr == LocalPlayer then return end
 
-    if plr.Character then
-        enlargeHitboxes(plr.Character)
-    end
-
-    Connections[plr] = plr.CharacterAdded:Connect(function(char)
-        task.wait(0.2)
-        enlargeHitboxes(char)
-    end)
-end
-
-local function enableHitbox()
-    for _, plr in ipairs(Players:GetPlayers()) do
-        setupPlayer(plr)
-    end
-
-    Connections["_PlayerAdded"] = Players.PlayerAdded:Connect(setupPlayer)
-end
-
-local function disableHitbox()
-    HitboxEnabled = false
-
-    for _, plr in ipairs(Players:GetPlayers()) do
         if plr.Character then
-            restoreHitboxes(plr.Character)
+            enlargeHitboxes(plr.Character)
+        end
+
+        connections[plr] = plr.CharacterAdded:Connect(function(char)
+            task.wait(0.2)
+            enlargeHitboxes(char)
+        end)
+    end
+
+    local function enableHitbox()
+        for _, plr in ipairs(Players:GetPlayers()) do
+            setupPlayer(plr)
+        end
+
+        connections["_PlayerAdded"] = Players.PlayerAdded:Connect(setupPlayer)
+    end
+
+    local function disableHitbox()
+        hitboxEnabled = false
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Character then
+                restoreHitboxes(plr.Character)
+            end
+        end
+
+        for _, conn in pairs(connections) do
+            if conn.Disconnect then conn:Disconnect() end
+        end
+
+        for k in pairs(connections) do
+            connections[k] = nil
         end
     end
 
-    for _, conn in pairs(Connections) do
-        if conn.Disconnect then conn:Disconnect() end
-    end
+    playerConfigChan:Toggle("Hitbox Extender", false, function(state)
+        hitboxEnabled = state
+        if state then
+            enableHitbox()
+        else
+            disableHitbox()
+        end
+    end)
 
-    Connections = {}
+    playerConfigChan:Seperator()
 end
 
-local aimlockMode = "None"
-local Aiming = false
-local currentTarget = nil
-local lastAttacker = nil
-local aimlockKey = Enum.KeyCode.RightShift
+state.aimlockMode = "None"
+state.aiming = false
+state.currentTarget = nil
+state.lastAttacker = nil
+state.aimlockKey = Enum.KeyCode.RightShift
 
 local toggleSound = Instance.new("Sound")
 toggleSound.SoundId = "rbxassetid://12221967"
@@ -862,8 +883,8 @@ local function GetClosestToMouse(filterTeam)
     local closest, shortest = nil, math.huge
 
     for _, plr in ipairs(Players:GetPlayers()) do
-        if aimlockMode == "Guard/Crim Aimlock" then
-            if IsValidTarget(plr, false) and (IsGuardOrCrim(plr) or plr == lastAttacker) then
+        if state.aimlockMode == "Guard/Crim Aimlock" then
+            if IsValidTarget(plr, false) and (IsGuardOrCrim(plr) or plr == state.lastAttacker) then
                 local head = plr.Character.Head
                 local screenPos, onScreen = cam:WorldToViewportPoint(head.Position)
                 if onScreen then
@@ -874,7 +895,7 @@ local function GetClosestToMouse(filterTeam)
                     end
                 end
             end
-        elseif aimlockMode == "All Teams Aimlock" then
+        elseif state.aimlockMode == "All Teams Aimlock" then
             if IsValidTarget(plr, true) then
                 local head = plr.Character.Head
                 local screenPos, onScreen = cam:WorldToViewportPoint(head.Position)
@@ -898,13 +919,13 @@ LocalPlayer.CharacterAdded:Connect(function(char)
         if hum.Health < hum.MaxHealth then
             local attacker = hum:FindFirstChild("creator")
             if attacker and attacker.Value and attacker.Value ~= LocalPlayer then
-                lastAttacker = attacker.Value
+                state.lastAttacker = attacker.Value
             end
         end
     end)
 
     char.ChildAdded:Connect(function(child)
-        if child:IsA("Tool") and autoFastFireEnabled then
+        if child:IsA("Tool") and state.autoFastFireEnabled then
             task.wait(0.1)
             favenAI:ApplyWeaponMods(char, false, true, true, false)
         end
@@ -912,297 +933,289 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 end)
 
 RunService.RenderStepped:Connect(function()
-    if Aiming and aimlockMode ~= "None" then
-        if aimlockMode == "Guard/Crim Aimlock" and lastAttacker and IsValidTarget(lastAttacker, false) then
-            currentTarget = lastAttacker
+    if state.aiming and state.aimlockMode ~= "None" then
+        if state.aimlockMode == "Guard/Crim Aimlock" and state.lastAttacker and IsValidTarget(state.lastAttacker, false) then
+            state.currentTarget = state.lastAttacker
         else
-            currentTarget = GetClosestToMouse(aimlockMode == "All Teams Aimlock")
+            state.currentTarget = GetClosestToMouse(state.aimlockMode == "All Teams Aimlock")
         end
 
-        if currentTarget and currentTarget.Character and currentTarget.Character:FindFirstChild("Head") then
+        if state.currentTarget and state.currentTarget.Character and state.currentTarget.Character:FindFirstChild("Head") then
             local cam = workspace.CurrentCamera
             cam.CFrame = CFrame.new(
                 cam.CFrame.Position,
-                currentTarget.Character.Head.Position
+                state.currentTarget.Character.Head.Position
             )
         end
     end
 end)
 
-local currentWS = 24
-local currentJP = 35
-local autoRespawnEnabled = false
-
-local wsMin, wsMax = 16, 33
-local jpMin, jpMax = 24, 100
+state.currentWS = 24
+state.currentJP = 35
+state.autoRespawnEnabled = false
 
 playerConfigChan:Textbox("Walk Speed", "Enter a value between 16 and 33", true, function(text)
     local num = tonumber(text)
-    if not num or num < wsMin or num > wsMax then
-        favenAI:Log("WARN", "Walk Speed out of range (" .. wsMin .. "-" .. wsMax .. ").", true, "ws_range")
+    if not num or num < 16 or num > 33 then
+        favenAI:Log("WARN", "Walk Speed out of range (16-33).", true, "ws_range")
         return
     end
-    currentWS = num
+    state.currentWS = num
 end)
 
 playerConfigChan:Seperator()
 
 playerConfigChan:Textbox("Jump Power", "Enter a value between 24 and 100", true, function(text)
     local num = tonumber(text)
-    if not num or num < jpMin or num > jpMax then
-        favenAI:Log("WARN", "Jump Power out of range (" .. jpMin .. "-" .. jpMax .. ").", true, "jp_range")
+    if not num or num < 24 or num > 100 then
+        favenAI:Log("WARN", "Jump Power out of range (24-100).", true, "jp_range")
         return
     end
-    currentJP = num
+    state.currentJP = num
 end)
 
 playerConfigChan:Seperator()
 
-playerConfigChan:Toggle("Hitbox Extender", false, function(state)
-    HitboxEnabled = state
-    if state then
-        enableHitbox()
-    else
-        disableHitbox()
-    end
-end)
+do
+    local espEnabled = false
+    local espData = {}
+    local espPlayerAddedConn
+    local espHeartbeat
 
-playerConfigChan:Seperator()
+    local function clearESP(plr)
+        local data = espData[plr]
+        if not data then return end
 
-local ESPEnabled = false
-local espData = {}
-local espPlayerAddedConn
-local espHeartbeat
+        if data.highlight then data.highlight:Destroy() end
+        if data.bill then data.bill:Destroy() end
 
-local function clearESP(plr)
-    local data = espData[plr]
-    if not data then return end
-
-    if data.highlight then data.highlight:Destroy() end
-    if data.bill then data.bill:Destroy() end
-
-    if data.conns then
-        for _, c in ipairs(data.conns) do
-            if c.Disconnect then c:Disconnect() end
-        end
-    end
-
-    if data.charConn and data.charConn.Disconnect then
-        data.charConn:Disconnect()
-    end
-
-    espData[plr] = nil
-end
-
-local function applyESP(plr, char)
-    if not ESPEnabled then return end
-    if plr == LocalPlayer then return end
-    if not char then return end
-
-    clearESP(plr)
-
-    local head = char:FindFirstChild("Head")
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not head or not hum then return end
-
-    local color = plr.TeamColor and plr.TeamColor.Color or Color3.new(1,1,1)
-
-    local highlight = Instance.new("Highlight")
-    highlight.FillTransparency = 0.7
-    highlight.OutlineTransparency = 0
-    highlight.FillColor = color
-    highlight.OutlineColor = color
-    highlight.Adornee = char
-    highlight.Parent = char
-
-    local bill = Instance.new("BillboardGui")
-    bill.Size = UDim2.new(0, 60, 0, 50)
-    bill.StudsOffset = Vector3.new(0, 3, 0)
-    bill.AlwaysOnTop = true
-    bill.Parent = head
-
-    local label = Instance.new("TextLabel")
-    label.BackgroundTransparency = 1
-    label.Size = UDim2.new(1, 0, 1, 0)
-    label.Font = Enum.Font.SourceSansBold
-    label.TextColor3 = color
-    label.TextStrokeTransparency = 0
-    label.TextScaled = true
-    label.Parent = bill
-
-    local function updateText()
-        label.Text = plr.Name .. " [" .. math.floor(hum.Health) .. "]"
-    end
-    updateText()
-
-    local conns = {}
-
-    conns[#conns+1] = hum.HealthChanged:Connect(function()
-        updateText()
-    end)
-
-    conns[#conns+1] = plr:GetPropertyChangedSignal("TeamColor"):Connect(function()
-        local c = plr.TeamColor and plr.TeamColor.Color or Color3.new(1,1,1)
-        highlight.FillColor = c
-        highlight.OutlineColor = c
-        label.TextColor3 = c
-    end)
-
-    espData[plr] = {
-        highlight = highlight,
-        bill = bill,
-        conns = conns,
-        character = char
-    }
-end
-
-local function setupPlayerESP(plr)
-    if plr == LocalPlayer then return end
-    if not ESPEnabled then return end
-
-    if plr.Character then
-        applyESP(plr, plr.Character)
-    end
-
-    local charConn = plr.CharacterAdded:Connect(function(char)
-        char:WaitForChild("HumanoidRootPart", 5)
-        applyESP(plr, char)
-    end)
-
-    espData[plr] = espData[plr] or {}
-    espData[plr].charConn = charConn
-end
-
-local function enableESP()
-    if ESPEnabled then return end
-    ESPEnabled = true
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        setupPlayerESP(plr)
-    end
-
-    espPlayerAddedConn = Players.PlayerAdded:Connect(function(plr)
-        setupPlayerESP(plr)
-    end)
-
-    Players.PlayerRemoving:Connect(function(plr)
-        clearESP(plr)
-    end)
-
-    espHeartbeat = RunService.Heartbeat:Connect(function()
-        if not ESPEnabled then return end
-
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer then
-                local char = plr.Character
-                if char then
-                    local head = char:FindFirstChild("Head")
-                    local hum = char:FindFirstChildOfClass("Humanoid")
-
-                    local data = espData[plr]
-
-                    if not data
-                    or data.character ~= char
-                    or not head
-                    or not hum
-                    or hum.Health <= 0
-                    or not data.highlight
-                    or not data.bill
-                    or data.highlight.Parent ~= char
-                    or data.bill.Parent ~= head then
-                        applyESP(plr, char)
-                    end
-                end
+        if data.conns then
+            for _, c in ipairs(data.conns) do
+                if c.Disconnect then c:Disconnect() end
             end
         end
-    end)
-end
 
-local function disableESP()
-    ESPEnabled = false
+        if data.charConn and data.charConn.Disconnect then
+            data.charConn:Disconnect()
+        end
 
-    if espPlayerAddedConn then
-        espPlayerAddedConn:Disconnect()
-        espPlayerAddedConn = nil
+        espData[plr] = nil
     end
 
-    if espHeartbeat then
-        espHeartbeat:Disconnect()
-        espHeartbeat = nil
-    end
-
-    for plr in pairs(espData) do
-        clearESP(plr)
-    end
-end
-
-playerConfigChan:Toggle("ESP", false, function(state)
-    if state then 
-        enableESP() 
-    else 
-        disableESP() 
-    end
-end)
-
-playerConfigChan:Seperator()
-
-local InfJumpEnabled = false
-
-playerConfigChan:Toggle("Infinite Jump", false, function(state)
-    InfJumpEnabled = state
-end)
-
-UserInputService.JumpRequest:Connect(function()
-    if InfJumpEnabled then
-        local char = LocalPlayer.Character
+    local function applyESP(plr, char)
+        if not espEnabled then return end
+        if plr == LocalPlayer then return end
         if not char then return end
 
-        local hum = char:FindFirstChildWhichIsA("Humanoid")
-        if hum then
-            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        clearESP(plr)
+
+        local head = char:FindFirstChild("Head")
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not head or not hum then return end
+
+        local color = plr.TeamColor and plr.TeamColor.Color or Color3.new(1, 1, 1)
+
+        local highlight = Instance.new("Highlight")
+        highlight.FillTransparency = 0.7
+        highlight.OutlineTransparency = 0
+        highlight.FillColor = color
+        highlight.OutlineColor = color
+        highlight.Adornee = char
+        highlight.Parent = char
+
+        local bill = Instance.new("BillboardGui")
+        bill.Size = UDim2.new(0, 60, 0, 50)
+        bill.StudsOffset = Vector3.new(0, 3, 0)
+        bill.AlwaysOnTop = true
+        bill.Parent = head
+
+        local label = Instance.new("TextLabel")
+        label.BackgroundTransparency = 1
+        label.Size = UDim2.new(1, 0, 1, 0)
+        label.Font = Enum.Font.SourceSansBold
+        label.TextColor3 = color
+        label.TextStrokeTransparency = 0
+        label.TextScaled = true
+        label.Parent = bill
+
+        local function updateText()
+            label.Text = plr.Name .. " [" .. math.floor(hum.Health) .. "]"
         end
+        updateText()
+
+        local conns = {}
+
+        conns[#conns + 1] = hum.HealthChanged:Connect(function()
+            updateText()
+        end)
+
+        conns[#conns + 1] = plr:GetPropertyChangedSignal("TeamColor"):Connect(function()
+            local c = plr.TeamColor and plr.TeamColor.Color or Color3.new(1, 1, 1)
+            highlight.FillColor = c
+            highlight.OutlineColor = c
+            label.TextColor3 = c
+        end)
+
+        espData[plr] = {
+            highlight = highlight,
+            bill = bill,
+            conns = conns,
+            character = char
+        }
     end
-end)
 
-playerConfigChan:Seperator()
+    local function setupPlayerESP(plr)
+        if plr == LocalPlayer then return end
+        if not espEnabled then return end
 
-local NoclipEnabled = false
-local NoclipConnection = nil
-
-playerConfigChan:Toggle("Noclip", false, function(state)
-    NoclipEnabled = state
-    if not state then
-        if NoclipConnection then
-            NoclipConnection:Disconnect()
-            NoclipConnection = nil
+        if plr.Character then
+            applyESP(plr, plr.Character)
         end
-        local character = LocalPlayer.Character
-        if character then
-            for _, part in ipairs(character:GetDescendants()) do
-                if part:IsA("BasePart") then
-                    part.CanCollide = true
-                end
-            end
-        end
-    elseif not NoclipConnection then
-        NoclipConnection = RunService.Stepped:Connect(function()
-            if not NoclipEnabled then return end
-            local character = LocalPlayer.Character
-            if not character then return end
 
-            for _, part in ipairs(character:GetDescendants()) do
-                if part:IsA("BasePart") and part.CanCollide then
-                    part.CanCollide = false
+        local charConn = plr.CharacterAdded:Connect(function(char)
+            char:WaitForChild("HumanoidRootPart", 5)
+            applyESP(plr, char)
+        end)
+
+        espData[plr] = espData[plr] or {}
+        espData[plr].charConn = charConn
+    end
+
+    local function enableESP()
+        if espEnabled then return end
+        espEnabled = true
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            setupPlayerESP(plr)
+        end
+
+        espPlayerAddedConn = Players.PlayerAdded:Connect(function(plr)
+            setupPlayerESP(plr)
+        end)
+
+        Players.PlayerRemoving:Connect(function(plr)
+            clearESP(plr)
+        end)
+
+        espHeartbeat = RunService.Heartbeat:Connect(function()
+            if not espEnabled then return end
+
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= LocalPlayer then
+                    local char = plr.Character
+                    if char then
+                        local head = char:FindFirstChild("Head")
+                        local hum = char:FindFirstChildOfClass("Humanoid")
+
+                        local data = espData[plr]
+
+                        if not data
+                        or data.character ~= char
+                        or not head
+                        or not hum
+                        or hum.Health <= 0
+                        or not data.highlight
+                        or not data.bill
+                        or data.highlight.Parent ~= char
+                        or data.bill.Parent ~= head then
+                            applyESP(plr, char)
+                        end
+                    end
                 end
             end
         end)
     end
-end)
 
-playerConfigChan:Seperator()
+    local function disableESP()
+        espEnabled = false
+
+        if espPlayerAddedConn then
+            espPlayerAddedConn:Disconnect()
+            espPlayerAddedConn = nil
+        end
+
+        if espHeartbeat then
+            espHeartbeat:Disconnect()
+            espHeartbeat = nil
+        end
+
+        for plr in pairs(espData) do
+            clearESP(plr)
+        end
+    end
+
+    playerConfigChan:Toggle("ESP", false, function(state)
+        if state then
+            enableESP()
+        else
+            disableESP()
+        end
+    end)
+
+    playerConfigChan:Seperator()
+end
+
+do
+    local infJumpEnabled = false
+
+    playerConfigChan:Toggle("Infinite Jump", false, function(state)
+        infJumpEnabled = state
+    end)
+
+    UserInputService.JumpRequest:Connect(function()
+        if infJumpEnabled then
+            local char = LocalPlayer.Character
+            if not char then return end
+
+            local hum = char:FindFirstChildWhichIsA("Humanoid")
+            if hum then
+                hum:ChangeState(Enum.HumanoidStateType.Jumping)
+            end
+        end
+    end)
+
+    playerConfigChan:Seperator()
+end
+
+do
+    local noclipEnabled = false
+    local noclipConnection = nil
+
+    playerConfigChan:Toggle("Noclip", false, function(state)
+        noclipEnabled = state
+        if not state then
+            if noclipConnection then
+                noclipConnection:Disconnect()
+                noclipConnection = nil
+            end
+            local character = LocalPlayer.Character
+            if character then
+                for _, part in ipairs(character:GetDescendants()) do
+                    if part:IsA("BasePart") then
+                        part.CanCollide = true
+                    end
+                end
+            end
+        elseif not noclipConnection then
+            noclipConnection = RunService.Stepped:Connect(function()
+                if not noclipEnabled then return end
+                local character = LocalPlayer.Character
+                if not character then return end
+
+                for _, part in ipairs(character:GetDescendants()) do
+                    if part:IsA("BasePart") and part.CanCollide then
+                        part.CanCollide = false
+                    end
+                end
+            end)
+        end
+    end)
+
+    playerConfigChan:Seperator()
+end
 
 playerConfigChan:Toggle("Auto Respawn", false, function(state)
-    autoRespawnEnabled = state
+    state.autoRespawnEnabled = state
 end)
 
 playerConfigChan:Seperator()
@@ -1214,53 +1227,53 @@ RunService.Heartbeat:Connect(function()
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum then return end
 
-    if hum.Health <= 0 and autoRespawnEnabled then
+    if hum.Health <= 0 and state.autoRespawnEnabled then
         favenAI:Try("AutoRespawn", function()
             LocalPlayer:LoadCharacter()
         end, false, "respawn_err")
         return
     end
 
-    hum.WalkSpeed = currentWS
-    hum.JumpPower = currentJP
+    hum.WalkSpeed = state.currentWS
+    hum.JumpPower = state.currentJP
 end)
 
-local selectedTargetPlayer = nil
-local playerConfigEnabled = false
-local autoFistEnabled = false
-local autoKillEnabled = false
-local autoArrestEnabled = false
-local autoResetEnabled = false
-local originalPositionBeforeTarget = nil
-local isExecutingTargetAction = false
-local lastMeleeFire = 0
-local lastInteractInvoke = 0
-local lastAutoKillFire = 0
+state.selectedTargetPlayer = nil
+state.playerConfigEnabled = false
+state.autoFistEnabled = false
+state.autoKillEnabled = false
+state.autoArrestEnabled = false
+state.autoResetEnabled = false
+state.originalPositionBeforeTarget = nil
+state.isExecutingTargetAction = false
+state.lastMeleeFire = 0
+state.lastInteractInvoke = 0
+state.lastAutoKillFire = 0
 
-local fistAuraEnabled = false
-local arrestAuraEnabled = false
-local keycardAuraEnabled = false
-local lastFistAuraFire = 0
-local lastArrestAuraInvoke = 0
-local lastKeycardAuraTick = 0
-local wasUnderFistAura = false
-local undergroundSideSign = 1
-local lastUndergroundSwitch = 0
+state.fistAuraEnabled = false
+state.arrestAuraEnabled = false
+state.keycardAuraEnabled = false
+state.lastFistAuraFire = 0
+state.lastArrestAuraInvoke = 0
+state.lastKeycardAuraTick = 0
+state.wasUnderFistAura = false
+state.undergroundSideSign = 1
+state.lastUndergroundSwitch = 0
 
-local cachedKeycards = {}
-local keycardDescConn = nil
-local lastKeycardCacheScan = 0
+state.cachedKeycards = {}
+state.keycardDescConn = nil
+state.lastKeycardCacheScan = 0
 
-local selectedFoodItem = "None"
-local autoEatEnabled = false
-local autoEatHealthThreshold = 50
-local isGrabbingFood = false
-local lastAutoEatTick = 0
+state.selectedFoodItem = "None"
+state.autoEatEnabled = false
+state.autoEatHealthThreshold = 50
+state.isGrabbingFood = false
+state.lastAutoEatTick = 0
 
-local selectedWeapon = nil
-local weaponCoolingDown = false
-local autoGrabWeaponsEnabled = false
-local autoGrabRunning = false
+state.selectedWeapon = nil
+state.weaponCoolingDown = false
+state.autoGrabWeaponsEnabled = false
+state.autoGrabRunning = false
 
 local playerNames = {}
 for _, p in ipairs(Players:GetPlayers()) do
@@ -1270,7 +1283,7 @@ for _, p in ipairs(Players:GetPlayers()) do
 end
 
 local playerDropdown = targetPlayerChan:Dropdown("Select Target Player", playerNames, function(choice)
-    selectedTargetPlayer = Players:FindFirstChild(choice)
+    state.selectedTargetPlayer = Players:FindFirstChild(choice)
 end)
 
 targetPlayerChan:Seperator()
@@ -1288,12 +1301,12 @@ end)
 
 targetPlayerChan:Seperator()
 
-targetPlayerChan:Toggle("Enable Target Features", false, function(state)
-    playerConfigEnabled = state
-    if not state and isExecutingTargetAction and originalPositionBeforeTarget then
+targetPlayerChan:Toggle("Enable Target Features", false, function(stateVal)
+    state.playerConfigEnabled = stateVal
+    if not stateVal and state.isExecutingTargetAction and state.originalPositionBeforeTarget then
         local char = LocalPlayer.Character
         if char and char:FindFirstChild("HumanoidRootPart") then
-            char.HumanoidRootPart.CFrame = originalPositionBeforeTarget
+            char.HumanoidRootPart.CFrame = state.originalPositionBeforeTarget
             local hum = char:FindFirstChildOfClass("Humanoid")
             if hum then
                 hum.PlatformStand = false
@@ -1305,41 +1318,41 @@ targetPlayerChan:Toggle("Enable Target Features", false, function(state)
                 if part:IsA("BasePart") then part.CanCollide = true end
             end
         end
-        isExecutingTargetAction = false
+        state.isExecutingTargetAction = false
     end
 end)
 
 targetPlayerChan:Seperator()
 
-targetPlayerChan:Toggle("Auto Fist", false, function(state)
-    autoFistEnabled = state
-    lastMeleeFire = 0
+targetPlayerChan:Toggle("Auto Fist", false, function(stateVal)
+    state.autoFistEnabled = stateVal
+    state.lastMeleeFire = 0
 end)
 
 targetPlayerChan:Seperator()
 
-targetPlayerChan:Toggle("Auto Kill", false, function(state)
-    autoKillEnabled = state
+targetPlayerChan:Toggle("Auto Kill", false, function(stateVal)
+    state.autoKillEnabled = stateVal
 end)
 
 targetPlayerChan:Seperator()
 
 local autoArrestToggle = nil
-autoArrestToggle = targetPlayerChan:Toggle("Auto Arrest", false, function(state)
-    autoArrestEnabled = state
-    lastInteractInvoke = 0
-    if state then
+autoArrestToggle = targetPlayerChan:Toggle("Auto Arrest", false, function(stateVal)
+    state.autoArrestEnabled = stateVal
+    state.lastInteractInvoke = 0
+    if stateVal then
         local char = LocalPlayer.Character
         local hasCuffs = hasArrestTools(char)
         if not hasCuffs then
-            autoArrestEnabled = false
+            state.autoArrestEnabled = false
             pcall(function() autoArrestToggle:Set(false) end)
             sendBadgeNotification("faven.lua", "You need to be on the Guard Team to use this!")
             return
         end
 
-        if selectedTargetPlayer and not isInmateOrCriminal(selectedTargetPlayer) then
-            autoArrestEnabled = false
+        if state.selectedTargetPlayer and not isInmateOrCriminal(state.selectedTargetPlayer) then
+            state.autoArrestEnabled = false
             pcall(function() autoArrestToggle:Set(false) end)
             sendBadgeNotification("faven.lua", "You can only use this on Inmates/Criminals.")
             return
@@ -1349,26 +1362,26 @@ end)
 
 targetPlayerChan:Seperator()
 
-targetPlayerChan:Toggle("Auto Reset", false, function(state)
-    autoResetEnabled = state
+targetPlayerChan:Toggle("Auto Reset", false, function(stateVal)
+    state.autoResetEnabled = stateVal
 end)
 
-combatAurasChan:Toggle("Fist Aura", false, function(state)
-    fistAuraEnabled = state
-    lastFistAuraFire = 0
+combatAurasChan:Toggle("Fist Aura", false, function(stateVal)
+    state.fistAuraEnabled = stateVal
+    state.lastFistAuraFire = 0
 end)
 
 combatAurasChan:Seperator()
 
 local arrestAuraToggle = nil
-arrestAuraToggle = combatAurasChan:Toggle("Arrest Aura", false, function(state)
-    arrestAuraEnabled = state
-    lastArrestAuraInvoke = 0
-    if state then
+arrestAuraToggle = combatAurasChan:Toggle("Arrest Aura", false, function(stateVal)
+    state.arrestAuraEnabled = stateVal
+    state.lastArrestAuraInvoke = 0
+    if stateVal then
         local char = LocalPlayer.Character
         local hasCuffs = hasArrestTools(char)
         if not hasCuffs then
-            arrestAuraEnabled = false
+            state.arrestAuraEnabled = false
             pcall(function() arrestAuraToggle:Set(false) end)
             sendBadgeNotification("faven.lua", "You need to be on the Guard Team to use this!")
         end
@@ -1378,14 +1391,14 @@ end)
 combatAurasChan:Seperator()
 
 local function refreshKeycardCache()
-    table.clear(cachedKeycards)
+    table.clear(state.cachedKeycards)
     if type(getnilinstances) == "function" then
         pcall(function()
             for _, obj in ipairs(getnilinstances()) do
                 if obj and obj.Name then
                     local lname = obj.Name:lower()
                     if lname == "key card" or lname == "keycard" then
-                        table.insert(cachedKeycards, obj)
+                        table.insert(state.cachedKeycards, obj)
                     end
                 end
             end
@@ -1395,29 +1408,29 @@ local function refreshKeycardCache()
     for _, obj in ipairs(workspace:GetDescendants()) do
         local lname = obj.Name:lower()
         if lname == "key card" or lname == "keycard" then
-            table.insert(cachedKeycards, obj)
+            table.insert(state.cachedKeycards, obj)
         end
     end
-    lastKeycardCacheScan = tick()
+    state.lastKeycardCacheScan = tick()
 end
 
-combatAurasChan:Toggle("Keycard Aura", false, function(state)
-    keycardAuraEnabled = state
-    lastKeycardAuraTick = 0
-    if state then
+combatAurasChan:Toggle("Keycard Aura", false, function(stateVal)
+    state.keycardAuraEnabled = stateVal
+    state.lastKeycardAuraTick = 0
+    if stateVal then
         refreshKeycardCache()
-        if not keycardDescConn then
-            keycardDescConn = workspace.DescendantAdded:Connect(function(obj)
-                if not keycardAuraEnabled then return end
+        if not state.keycardDescConn then
+            state.keycardDescConn = workspace.DescendantAdded:Connect(function(obj)
+                if not state.keycardAuraEnabled then return end
                 local lname = obj.Name:lower()
                 if lname == "key card" or lname == "keycard" then
-                    table.insert(cachedKeycards, obj)
+                    table.insert(state.cachedKeycards, obj)
                 end
             end)
         end
-    elseif keycardDescConn then
-        keycardDescConn:Disconnect()
-        keycardDescConn = nil
+    elseif state.keycardDescConn then
+        state.keycardDescConn:Disconnect()
+        state.keycardDescConn = nil
     end
 end)
 
@@ -1578,7 +1591,7 @@ local function consumeSnackTool(char, snackTool)
 end
 
 local function grabSelectedSnack(snackName, eatAfterGrab)
-    if isGrabbingFood then return end
+    if state.isGrabbingFood then return end
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1589,7 +1602,7 @@ local function grabSelectedSnack(snackName, eatAfterGrab)
 
     local targetSnack = (snackName and snackName ~= "None") and snackName or "Chips"
     local snackObj, snackPos = getVendingSnackPart(targetSnack)
-    isGrabbingFood = true
+    state.isGrabbingFood = true
     local originalCF = hrp.CFrame
 
     favenAI:Try("GrabSnack:" .. targetSnack, function()
@@ -1639,42 +1652,42 @@ local function grabSelectedSnack(snackName, eatAfterGrab)
         end
     end, false, "grab_snack_err")
 
-    isGrabbingFood = false
+    state.isGrabbingFood = false
 end
 
 foodChan:Dropdown("Select Snack", {"None", "Chips", "Chocolate", "Soda"}, function(choice)
-    selectedFoodItem = choice
+    state.selectedFoodItem = choice
 end)
 
 foodChan:Seperator()
 
 foodChan:Button("Grab Item", function()
     task.spawn(function()
-        grabSelectedSnack(selectedFoodItem, false)
+        grabSelectedSnack(state.selectedFoodItem, false)
     end)
 end)
 
 foodChan:Seperator()
 
 foodChan:Slider("Eat Below Health", 0, 100, 50, function(value)
-    autoEatHealthThreshold = value
+    state.autoEatHealthThreshold = value
 end)
 
 foodChan:Seperator()
 
-foodChan:Toggle("Auto Eat", false, function(state)
-    autoEatEnabled = state
+foodChan:Toggle("Auto Eat", false, function(stateVal)
+    state.autoEatEnabled = stateVal
 end)
 
 local function grabSingleGunAtPosition(targetPos)
-    if weaponCoolingDown then return false end
+    if state.weaponCoolingDown then return false end
 
     local char = LocalPlayer.Character
     if not char then return false end
     local hrp = char:FindFirstChild("HumanoidRootPart")
     if not hrp then return false end
 
-    weaponCoolingDown = true
+    state.weaponCoolingDown = true
 
     local originalCF = hrp.CFrame
     local hum = char:FindFirstChildOfClass("Humanoid")
@@ -1709,7 +1722,7 @@ local function grabSingleGunAtPosition(targetPos)
     fixCharacterState()
 
     task.delay(3.2, function()
-        weaponCoolingDown = false
+        state.weaponCoolingDown = false
     end)
 
     return true
@@ -1717,7 +1730,7 @@ end
 
 local function getBestWeapon()
     local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    if not hrp or weaponCoolingDown then return end
+    if not hrp or state.weaponCoolingDown then return end
 
     local crimPos = Vector3.new(-931, 91, 2039)
     local falPos = Vector3.new(-902, 91, 2047)
@@ -1738,20 +1751,20 @@ local function getBestWeapon()
 end
 
 local function resetTargetState(char)
-    if isExecutingTargetAction and originalPositionBeforeTarget and char and char:FindFirstChild("HumanoidRootPart") then
-        char.HumanoidRootPart.CFrame = originalPositionBeforeTarget
+    if state.isExecutingTargetAction and state.originalPositionBeforeTarget and char and char:FindFirstChild("HumanoidRootPart") then
+        char.HumanoidRootPart.CFrame = state.originalPositionBeforeTarget
         fixCharacterState()
     end
-    isExecutingTargetAction = false
+    state.isExecutingTargetAction = false
 end
 
 local function getUndergroundStrafeCFrame(targetHrp, now)
-    if now - lastUndergroundSwitch >= 0.5 then
-        lastUndergroundSwitch = now
-        undergroundSideSign = -undergroundSideSign
+    if now - state.lastUndergroundSwitch >= 0.5 then
+        state.lastUndergroundSwitch = now
+        state.undergroundSideSign = -state.undergroundSideSign
     end
 
-    local sideOffset = targetHrp.CFrame.RightVector * (4 * undergroundSideSign)
+    local sideOffset = targetHrp.CFrame.RightVector * (4 * state.undergroundSideSign)
     local pos = targetHrp.Position + Vector3.new(0, -5, 0) + sideOffset
     return CFrame.new(pos, targetHrp.Position)
 end
@@ -1762,42 +1775,42 @@ RunService.Heartbeat:Connect(function()
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local now = tick()
 
-    if autoReloadKeyEnabled and char and hum and hum.Health > 0 and now - lastAutoReloadPress >= 0.4 then
+    if state.autoReloadKeyEnabled and char and hum and hum.Health > 0 and now - state.lastAutoReloadPress >= 0.4 then
         for _, item in ipairs(char:GetChildren()) do
             if item:IsA("Tool") and isToolOutOfAmmo(item) then
-                lastAutoReloadPress = now
+                state.lastAutoReloadPress = now
                 pressReloadKeyR()
                 break
             end
         end
     end
 
-    if autoEatEnabled and not isGrabbingFood and char and hum and hum.Health > 0 then
-        if hum.Health <= autoEatHealthThreshold and now - lastAutoEatTick >= 1.2 then
-            lastAutoEatTick = now
-            local ownedSnack = findOwnedSnackTool(char, selectedFoodItem)
+    if state.autoEatEnabled and not state.isGrabbingFood and char and hum and hum.Health > 0 then
+        if hum.Health <= state.autoEatHealthThreshold and now - state.lastAutoEatTick >= 1.2 then
+            state.lastAutoEatTick = now
+            local ownedSnack = findOwnedSnackTool(char, state.selectedFoodItem)
             if ownedSnack then
                 task.spawn(function()
                     consumeSnackTool(char, ownedSnack)
                 end)
             else
                 task.spawn(function()
-                    grabSelectedSnack(selectedFoodItem, true)
+                    grabSelectedSnack(state.selectedFoodItem, true)
                 end)
             end
         end
     end
 
-    if keycardAuraEnabled and now - lastKeycardAuraTick >= 0.6 then
-        lastKeycardAuraTick = now
-        if #cachedKeycards == 0 and now - lastKeycardCacheScan >= 5 then
+    if state.keycardAuraEnabled and now - state.lastKeycardAuraTick >= 0.6 then
+        state.lastKeycardAuraTick = now
+        if #state.cachedKeycards == 0 and now - state.lastKeycardCacheScan >= 5 then
             refreshKeycardCache()
         end
         local remote = GiverPressed or (ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("GiverPressed"))
-        for i = #cachedKeycards, 1, -1 do
-            local obj = cachedKeycards[i]
+        for i = #state.cachedKeycards, 1, -1 do
+            local obj = state.cachedKeycards[i]
             if not obj then
-                table.remove(cachedKeycards, i)
+                table.remove(state.cachedKeycards, i)
             else
                 if remote and remote:IsA("RemoteEvent") then
                     pcall(function()
@@ -1812,7 +1825,7 @@ RunService.Heartbeat:Connect(function()
     end
 
     if char and hrp and hum and hum.Health > 0 then
-        if fistAuraEnabled and now - lastFistAuraFire >= 0.08 then
+        if state.fistAuraEnabled and now - state.lastFistAuraFire >= 0.08 then
             local remote = MeleeEvent or ReplicatedStorage:FindFirstChild("meleeEvent")
             if remote and remote:IsA("RemoteEvent") then
                 local hitAny = false
@@ -1830,15 +1843,15 @@ RunService.Heartbeat:Connect(function()
                     end
                 end
                 if hitAny then
-                    lastFistAuraFire = now
+                    state.lastFistAuraFire = now
                 end
             end
         end
 
-        if arrestAuraEnabled then
+        if state.arrestAuraEnabled then
             local hasCuffs, cuffTool = hasArrestTools(char)
             if not hasCuffs then
-                arrestAuraEnabled = false
+                state.arrestAuraEnabled = false
                 pcall(function() arrestAuraToggle:Set(false) end)
                 sendBadgeNotification("faven.lua", "You need to be on the Guard Team to use this!")
             else
@@ -1863,8 +1876,8 @@ RunService.Heartbeat:Connect(function()
                     end
                 end
 
-                if closestArrestPlr and now - lastArrestAuraInvoke >= 0.16 then
-                    lastArrestAuraInvoke = now
+                if closestArrestPlr and now - state.lastArrestAuraInvoke >= 0.16 then
+                    state.lastArrestAuraInvoke = now
                     equipArrestTool(char)
                     invokeArrestPlayerRemote(closestArrestPlr, 1)
                 end
@@ -1872,33 +1885,33 @@ RunService.Heartbeat:Connect(function()
         end
     end
 
-    if wasUnderFistAura and not isExecutingTargetAction and not isGrabbingFood then
-        wasUnderFistAura = false
+    if state.wasUnderFistAura and not state.isExecutingTargetAction and not state.isGrabbingFood then
+        state.wasUnderFistAura = false
         fixCharacterState()
     end
 
-    if not playerConfigEnabled then
+    if not state.playerConfigEnabled then
         resetTargetState(char)
         return
     end
 
-    if not autoFistEnabled and not autoKillEnabled and not autoArrestEnabled then
+    if not state.autoFistEnabled and not state.autoKillEnabled and not state.autoArrestEnabled then
         resetTargetState(char)
         return
     end
 
-    if not selectedTargetPlayer or not selectedTargetPlayer.Parent or not selectedTargetPlayer.Character then
+    if not state.selectedTargetPlayer or not state.selectedTargetPlayer.Parent or not state.selectedTargetPlayer.Character then
         resetTargetState(char)
         return
     end
 
-    local targetChar = selectedTargetPlayer.Character
+    local targetChar = state.selectedTargetPlayer.Character
     local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
     local targetHrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
     local targetTorso = targetChar and (targetChar:FindFirstChild("Torso") or targetChar:FindFirstChild("UpperTorso") or targetHrp)
 
     if not targetHum or not targetHrp or not targetTorso or targetHum.Health <= 0 then
-        if autoResetEnabled and hum and hum.Health > 0 then
+        if state.autoResetEnabled and hum and hum.Health > 0 then
             hum.Health = 0
         end
         resetTargetState(char)
@@ -1907,18 +1920,18 @@ RunService.Heartbeat:Connect(function()
 
     if not char or not hrp or not hum or hum.Health <= 0 then return end
 
-    if autoArrestEnabled then
+    if state.autoArrestEnabled then
         local hasCuffs = hasArrestTools(char)
         if not hasCuffs then
-            autoArrestEnabled = false
+            state.autoArrestEnabled = false
             pcall(function() autoArrestToggle:Set(false) end)
             sendBadgeNotification("faven.lua", "You need to be on the Guard Team to use this!")
             resetTargetState(char)
             return
         end
 
-        if not isInmateOrCriminal(selectedTargetPlayer) then
-            autoArrestEnabled = false
+        if not isInmateOrCriminal(state.selectedTargetPlayer) then
+            state.autoArrestEnabled = false
             pcall(function() autoArrestToggle:Set(false) end)
             sendBadgeNotification("faven.lua", "You can only use this on Inmates/Criminals.")
             resetTargetState(char)
@@ -1926,10 +1939,10 @@ RunService.Heartbeat:Connect(function()
         end
     end
 
-    if not isExecutingTargetAction then
-        originalPositionBeforeTarget = hrp.CFrame
-        isExecutingTargetAction = true
-        sendBadgeNotification("faven.lua", "Targeting player: " .. selectedTargetPlayer.Name)
+    if not state.isExecutingTargetAction then
+        state.originalPositionBeforeTarget = hrp.CFrame
+        state.isExecutingTargetAction = true
+        sendBadgeNotification("faven.lua", "Targeting player: " .. state.selectedTargetPlayer.Name)
     end
 
     hum.Sit = false
@@ -1938,8 +1951,8 @@ RunService.Heartbeat:Connect(function()
     hum.PlatformStand = true
     hum.AutoRotate = false
 
-    if autoFistEnabled then
-        wasUnderFistAura = true
+    if state.autoFistEnabled then
+        state.wasUnderFistAura = true
         for _, part in ipairs(char:GetDescendants()) do
             if part:IsA("BasePart") then
                 part.CanCollide = false
@@ -1949,17 +1962,17 @@ RunService.Heartbeat:Connect(function()
         hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 
-        if now - lastMeleeFire >= 0.08 then
-            lastMeleeFire = now
-            favenAI:Try("AutoFist:" .. selectedTargetPlayer.Name, function()
+        if now - state.lastMeleeFire >= 0.08 then
+            state.lastMeleeFire = now
+            favenAI:Try("AutoFist:" .. state.selectedTargetPlayer.Name, function()
                 local remote = MeleeEvent or ReplicatedStorage:FindFirstChild("meleeEvent")
                 if not remote or not remote:IsA("RemoteEvent") then
                     error("meleeEvent RemoteEvent missing")
                 end
-                remote:FireServer(selectedTargetPlayer, 1, 1)
+                remote:FireServer(state.selectedTargetPlayer, 1, 1)
             end, false, "autofist_err")
         end
-    elseif autoKillEnabled then
+    elseif state.autoKillEnabled then
         local behindCF = targetHrp.CFrame * CFrame.new(0, 0, 2)
         hrp.CFrame = CFrame.new(behindCF.Position, targetHrp.Position)
 
@@ -1967,1367 +1980,1374 @@ RunService.Heartbeat:Connect(function()
             getBestWeapon()
         end
 
-        if now - lastAutoKillFire >= getTargetDelay() then
-            lastAutoKillFire = now
+        if now - state.lastAutoKillFire >= getTargetDelay() then
+            state.lastAutoKillFire = now
             fireWeaponAtPart(char, targetTorso)
         end
-    elseif autoArrestEnabled then
-        if now - lastInteractInvoke >= 0.22 then
-            lastInteractInvoke = now
-            taseTargetPlayer(char, selectedTargetPlayer, targetChar)
+    elseif state.autoArrestEnabled then
+        if now - state.lastInteractInvoke >= 0.22 then
+            state.lastInteractInvoke = now
+            taseTargetPlayer(char, state.selectedTargetPlayer, targetChar)
             task.wait(0.08)
             equipArrestTool(char)
-            invokeArrestPlayerRemote(selectedTargetPlayer, 1)
+            invokeArrestPlayerRemote(state.selectedTargetPlayer, 1)
         end
     end
 
     if targetHum.Health <= 0 then
-        if autoResetEnabled then
+        if state.autoResetEnabled then
             hum.Health = 0
-        elseif originalPositionBeforeTarget then
-            hrp.CFrame = originalPositionBeforeTarget
+        elseif state.originalPositionBeforeTarget then
+            hrp.CFrame = state.originalPositionBeforeTarget
         end
         fixCharacterState()
-        isExecutingTargetAction = false
+        state.isExecutingTargetAction = false
     end
 end)
 
-local FLYING = false
-local vehicleflyspeed = 1
-local flyKeyDown, flyKeyUp
+do
+    local FLYING = false
+    local vehicleflyspeed = 1
+    local flyKeyDown, flyKeyUp
 
-local function getRoot(char)
-    if char and char:FindFirstChildOfClass("Humanoid") then
-        return char:FindFirstChildOfClass("Humanoid").RootPart
-    else
-        return nil
-    end
-end
-
-local function sFLY(vfly)
-    local plr = Players.LocalPlayer
-    local char = plr.Character or plr.CharacterAdded:Wait()
-    local humanoid = char:FindFirstChildOfClass("Humanoid")
-    if not humanoid then
-        repeat task.wait() until char:FindFirstChildOfClass("Humanoid")
-        humanoid = char:FindFirstChildOfClass("Humanoid")
+    local function getRoot(char)
+        if char and char:FindFirstChildOfClass("Humanoid") then
+            return char:FindFirstChildOfClass("Humanoid").RootPart
+        else
+            return nil
+        end
     end
 
-    if flyKeyDown or flyKeyUp then
-        flyKeyDown:Disconnect()
-        flyKeyUp:Disconnect()
-    end
+    local function sFLY(vfly)
+        local plr = Players.LocalPlayer
+        local char = plr.Character or plr.CharacterAdded:Wait()
+        local humanoid = char:FindFirstChildOfClass("Humanoid")
+        if not humanoid then
+            repeat task.wait() until char:FindFirstChildOfClass("Humanoid")
+            humanoid = char:FindFirstChildOfClass("Humanoid")
+        end
 
-    local T = getRoot(char)
-    if not T then return end
-    local CONTROL = {F = 0, B = 0, L = 0, R = 0, Q = 0, E = 0}
-    local lCONTROL = {F = 0, B = 0, L = 0, R = 0, Q = 0, E = 0}
-    local SPEED = 0
+        if flyKeyDown or flyKeyUp then
+            flyKeyDown:Disconnect()
+            flyKeyUp:Disconnect()
+        end
 
-    local function FLY()
-        FLYING = true
-        local BG = Instance.new('BodyGyro')
-        local BV = Instance.new('BodyVelocity')
-        BG.P = 9e4
-        BG.Parent = T
-        BV.Parent = T
-        BG.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
-        BG.CFrame = T.CFrame
-        BV.Velocity = Vector3.new(0, 0, 0)
-        BV.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+        local T = getRoot(char)
+        if not T then return end
+        local CONTROL = {F = 0, B = 0, L = 0, R = 0, Q = 0, E = 0}
+        local lCONTROL = {F = 0, B = 0, L = 0, R = 0, Q = 0, E = 0}
+        local SPEED = 0
 
-        pcall(function()
-            local cam = workspace.CurrentCamera
-            if humanoid then
-                cam.CameraSubject = humanoid
+        local function FLY()
+            FLYING = true
+            local BG = Instance.new('BodyGyro')
+            local BV = Instance.new('BodyVelocity')
+            BG.P = 9e4
+            BG.Parent = T
+            BV.Parent = T
+            BG.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+            BG.CFrame = T.CFrame
+            BV.Velocity = Vector3.new(0, 0, 0)
+            BV.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+
+            pcall(function()
+                local cam = workspace.CurrentCamera
+                if humanoid then
+                    cam.CameraSubject = humanoid
+                end
+            end)
+
+            task.spawn(function()
+                repeat task.wait()
+                    local camera = workspace.CurrentCamera
+                    if not vfly and humanoid then
+                        humanoid.PlatformStand = true
+                    end
+
+                    local hasInput = ((CONTROL.L + CONTROL.R) ~= 0) or ((CONTROL.F + CONTROL.B) ~= 0) or ((CONTROL.Q + CONTROL.E) ~= 0)
+                    if hasInput then
+                        SPEED = 50 * vehicleflyspeed
+                    else
+                        SPEED = 0
+                    end
+
+                    if hasInput then
+                        BV.Velocity = (((camera.CFrame.LookVector * (CONTROL.F + CONTROL.B)) + 
+                                      ((camera.CFrame * CFrame.new(CONTROL.L + CONTROL.R, 0, 0).p) - camera.CFrame.p)) * SPEED) + 
+                                      (Vector3.new(0, 1, 0) * (CONTROL.Q + CONTROL.E) * SPEED)
+                        lCONTROL = {F = CONTROL.F, B = CONTROL.B, L = CONTROL.L, R = CONTROL.R, Q = CONTROL.Q, E = CONTROL.E}
+                    elseif SPEED ~= 0 then
+                        BV.Velocity = (((camera.CFrame.LookVector * (lCONTROL.F + lCONTROL.B)) + 
+                                      ((camera.CFrame * CFrame.new(lCONTROL.L + lCONTROL.R, 0, 0).p) - camera.CFrame.p)) * SPEED) + 
+                                      (Vector3.new(0, 1, 0) * (lCONTROL.Q + lCONTROL.E) * SPEED)
+                    else
+                        BV.Velocity = Vector3.new(0, 0, 0)
+                    end
+                    BG.CFrame = camera.CFrame
+                until not FLYING
+                CONTROL = {F = 0, B = 0, L = 0, R = 0, Q = 0, E = 0}
+                lCONTROL = {F = 0, B = 0, L = 0, R = 0, Q = 0, E = 0}
+                SPEED = 0
+                BG:Destroy()
+                BV:Destroy()
+
+                if humanoid then humanoid.PlatformStand = false end
+            end)
+        end
+
+        flyKeyDown = UserInputService.InputBegan:Connect(function(input, processed)
+            if processed then return end
+            if input.KeyCode == Enum.KeyCode.W then
+                CONTROL.F = 1
+            elseif input.KeyCode == Enum.KeyCode.S then
+                CONTROL.B = -1
+            elseif input.KeyCode == Enum.KeyCode.A then
+                CONTROL.L = -1
+            elseif input.KeyCode == Enum.KeyCode.D then
+                CONTROL.R = 1
+            elseif input.KeyCode == Enum.KeyCode.Q then
+                CONTROL.Q = -1
+            elseif input.KeyCode == Enum.KeyCode.E then
+                CONTROL.E = 1
             end
         end)
 
-        task.spawn(function()
-            repeat task.wait()
-                local camera = workspace.CurrentCamera
-                if not vfly and humanoid then
-                    humanoid.PlatformStand = true
-                end
-
-                local hasInput = ((CONTROL.L + CONTROL.R) ~= 0) or ((CONTROL.F + CONTROL.B) ~= 0) or ((CONTROL.Q + CONTROL.E) ~= 0)
-                if hasInput then
-                    SPEED = 50 * vehicleflyspeed
-                else
-                    SPEED = 0
-                end
-
-                if hasInput then
-                    BV.Velocity = (((camera.CFrame.LookVector * (CONTROL.F + CONTROL.B)) + 
-                                  ((camera.CFrame * CFrame.new(CONTROL.L + CONTROL.R, 0, 0).p) - camera.CFrame.p)) * SPEED) + 
-                                  (Vector3.new(0, 1, 0) * (CONTROL.Q + CONTROL.E) * SPEED)
-                    lCONTROL = {F = CONTROL.F, B = CONTROL.B, L = CONTROL.L, R = CONTROL.R, Q = CONTROL.Q, E = CONTROL.E}
-                elseif SPEED ~= 0 then
-                    BV.Velocity = (((camera.CFrame.LookVector * (lCONTROL.F + lCONTROL.B)) + 
-                                  ((camera.CFrame * CFrame.new(lCONTROL.L + lCONTROL.R, 0, 0).p) - camera.CFrame.p)) * SPEED) + 
-                                  (Vector3.new(0, 1, 0) * (lCONTROL.Q + lCONTROL.E) * SPEED)
-                else
-                    BV.Velocity = Vector3.new(0, 0, 0)
-                end
-                BG.CFrame = camera.CFrame
-            until not FLYING
-            CONTROL = {F = 0, B = 0, L = 0, R = 0, Q = 0, E = 0}
-            lCONTROL = {F = 0, B = 0, L = 0, R = 0, Q = 0, E = 0}
-            SPEED = 0
-            BG:Destroy()
-            BV:Destroy()
-
-            if humanoid then humanoid.PlatformStand = false end
+        flyKeyUp = UserInputService.InputEnded:Connect(function(input, processed)
+            if processed then return end
+            if input.KeyCode == Enum.KeyCode.W then
+                CONTROL.F = 0
+            elseif input.KeyCode == Enum.KeyCode.S then
+                CONTROL.B = 0
+            elseif input.KeyCode == Enum.KeyCode.A then
+                CONTROL.L = 0
+            elseif input.KeyCode == Enum.KeyCode.D then
+                CONTROL.R = 0
+            elseif input.KeyCode == Enum.KeyCode.Q then
+                CONTROL.Q = 0
+            elseif input.KeyCode == Enum.KeyCode.E then
+                CONTROL.E = 0
+            end
         end)
+        FLY()
     end
 
-    flyKeyDown = UserInputService.InputBegan:Connect(function(input, processed)
-        if processed then return end
-        if input.KeyCode == Enum.KeyCode.W then
-            CONTROL.F = 1
-        elseif input.KeyCode == Enum.KeyCode.S then
-            CONTROL.B = -1
-        elseif input.KeyCode == Enum.KeyCode.A then
-            CONTROL.L = -1
-        elseif input.KeyCode == Enum.KeyCode.D then
-            CONTROL.R = 1
-        elseif input.KeyCode == Enum.KeyCode.Q then
-            CONTROL.Q = -1
-        elseif input.KeyCode == Enum.KeyCode.E then
-            CONTROL.E = 1
+    local function NOFLY()
+        FLYING = false
+        if flyKeyDown or flyKeyUp then 
+            flyKeyDown:Disconnect() 
+            flyKeyDown = nil
+            flyKeyUp:Disconnect() 
+            flyKeyUp = nil
+        end
+        if LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass('Humanoid') then
+            LocalPlayer.Character:FindFirstChildOfClass('Humanoid').PlatformStand = false
+        end
+    end
+
+    vehicleChannel:Toggle("Vehicle Fly", false, function(bool)
+        if bool then
+            NOFLY()
+            task.wait()
+            sFLY(true)
+        else
+            NOFLY()
         end
     end)
 
-    flyKeyUp = UserInputService.InputEnded:Connect(function(input, processed)
-        if processed then return end
-        if input.KeyCode == Enum.KeyCode.W then
-            CONTROL.F = 0
-        elseif input.KeyCode == Enum.KeyCode.S then
-            CONTROL.B = 0
-        elseif input.KeyCode == Enum.KeyCode.A then
-            CONTROL.L = 0
-        elseif input.KeyCode == Enum.KeyCode.D then
-            CONTROL.R = 0
-        elseif input.KeyCode == Enum.KeyCode.Q then
-            CONTROL.Q = 0
-        elseif input.KeyCode == Enum.KeyCode.E then
-            CONTROL.E = 0
+    vehicleChannel:Seperator()
+
+    vehicleChannel:Toggle("Character Fly", false, function(bool)
+        if bool then
+            NOFLY()
+            task.wait()
+            sFLY(false)
+        else
+            NOFLY()
         end
     end)
-    FLY()
-end
 
-local function NOFLY()
-    FLYING = false
-    if flyKeyDown or flyKeyUp then 
-        flyKeyDown:Disconnect() 
-        flyKeyDown = nil
-        flyKeyUp:Disconnect() 
-        flyKeyUp = nil
-    end
-    if LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass('Humanoid') then
-        LocalPlayer.Character:FindFirstChildOfClass('Humanoid').PlatformStand = false
-    end
-end
+    vehicleChannel:Seperator()
 
-vehicleChannel:Toggle("Vehicle Fly", false, function(bool)
-    if bool then
-        NOFLY()
-        task.wait()
-        sFLY(true)
-    else
-        NOFLY()
-    end
-end)
+    vehicleChannel:Slider("Vehicle Speed", 1, 18, 1, function(value)
+        vehicleflyspeed = value
+    end)
 
-vehicleChannel:Seperator()
+    vehicleChannel:Seperator()
 
-vehicleChannel:Toggle("Character Fly", false, function(bool)
-    if bool then
-        NOFLY()
-        task.wait()
-        sFLY(false)
-    else
-        NOFLY()
-    end
-end)
+    local vehicleFloatEnabled = false
+    local floatPlatform = nil
+    local floatHeightOffset = 0
 
-vehicleChannel:Seperator()
-
-vehicleChannel:Slider("Vehicle Speed", 1, 18, 1, function(value)
-    vehicleflyspeed = value
-end)
-
-vehicleChannel:Seperator()
-
-local vehicleFloatEnabled = false
-local floatPlatform = nil
-local floatHeightOffset = 0
-
-vehicleChannel:Toggle("Vehicle Float", false, function(state)
-    vehicleFloatEnabled = state
-    if not state and floatPlatform then
-        floatPlatform:Destroy()
-        floatPlatform = nil
-    end
-end)
-
-UserInputService.InputBegan:Connect(function(input, processed)
-    if processed then return end
-    if vehicleFloatEnabled then
-        if input.KeyCode == Enum.KeyCode.Q then
-            floatHeightOffset += 3
-        elseif input.KeyCode == Enum.KeyCode.E then
-            floatHeightOffset -= 3
-        end
-    end
-end)
-
-RunService.Heartbeat:Connect(function()
-    if not vehicleFloatEnabled then
-        if floatPlatform then
+    vehicleChannel:Toggle("Vehicle Float", false, function(stateVal)
+        vehicleFloatEnabled = stateVal
+        if not stateVal and floatPlatform then
             floatPlatform:Destroy()
             floatPlatform = nil
         end
-        return
-    end
+    end)
 
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return end
-
-    local seat = nil
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if hum and hum.SeatPart and hum.SeatPart:IsA("VehicleSeat") then
-        seat = hum.SeatPart
-    end
-
-    if not seat then
-        for _, v in ipairs(workspace:GetDescendants()) do
-            if v:IsA("VehicleSeat") and v.Occupant == hum then
-                seat = v
-                break
+    UserInputService.InputBegan:Connect(function(input, processed)
+        if processed then return end
+        if vehicleFloatEnabled then
+            if input.KeyCode == Enum.KeyCode.Q then
+                floatHeightOffset += 3
+            elseif input.KeyCode == Enum.KeyCode.E then
+                floatHeightOffset -= 3
             end
         end
-    end
+    end)
 
-    local anchorPart = seat or hrp
-    if not floatPlatform or not floatPlatform.Parent then
-        floatPlatform = Instance.new("Part")
-        floatPlatform.Name = "FavenVehicleFloatPart"
-        floatPlatform.Size = Vector3.new(18, 1, 18)
-        floatPlatform.Transparency = 1
-        floatPlatform.Anchored = true
-        floatPlatform.CanCollide = true
-        floatPlatform.Parent = workspace
-    end
-
-    local yOffset = seat and -4.2 or -3.5
-    floatPlatform.CFrame = CFrame.new(anchorPart.Position + Vector3.new(0, yOffset + floatHeightOffset, 0))
-end)
-
-local flingTargetPlayer = nil
-local flingToggleEnabled = false
-local flingPredictionScale = 0.16
-local flingConn = nil
-local flingStepConn = nil
-local savedFlingCFrame = nil
-local flingDropdown = nil
-
-local function getServerPlayerNames()
-    local names = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            table.insert(names, plr.Name)
+    RunService.Heartbeat:Connect(function()
+        if not vehicleFloatEnabled then
+            if floatPlatform then
+                floatPlatform:Destroy()
+                floatPlatform = nil
+            end
+            return
         end
-    end
-    return names
-end
 
-local function refreshFlingPlayerList()
-    if not flingDropdown then return end
-    local names = getServerPlayerNames()
-    pcall(function()
-        flingDropdown:Clear()
-        for _, name in ipairs(names) do
-            flingDropdown:Add(name)
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+
+        local seat = nil
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.SeatPart and hum.SeatPart:IsA("VehicleSeat") then
+            seat = hum.SeatPart
         end
+
+        if not seat then
+            for _, v in ipairs(workspace:GetDescendants()) do
+                if v:IsA("VehicleSeat") and v.Occupant == hum then
+                    seat = v
+                    break
+                end
+            end
+        end
+
+        local anchorPart = seat or hrp
+        if not floatPlatform or not floatPlatform.Parent then
+            floatPlatform = Instance.new("Part")
+            floatPlatform.Name = "FavenVehicleFloatPart"
+            floatPlatform.Size = Vector3.new(18, 1, 18)
+            floatPlatform.Transparency = 1
+            floatPlatform.Anchored = true
+            floatPlatform.CanCollide = true
+            floatPlatform.Parent = workspace
+        end
+
+        local yOffset = seat and -4.2 or -3.5
+        floatPlatform.CFrame = CFrame.new(anchorPart.Position + Vector3.new(0, yOffset + floatHeightOffset, 0))
     end)
 end
 
-local function getPartOrModelPosition(obj)
-    if not obj then return nil end
-    if obj:IsA("BasePart") then
-        return obj.Position
-    elseif obj:IsA("Model") then
-        if obj.PrimaryPart then
-            return obj.PrimaryPart.Position
+do
+    local flingTargetPlayer = nil
+    local flingToggleEnabled = false
+    local flingPredictionScale = 0.16
+    local flingConn = nil
+    local savedFlingCFrame = nil
+    local flingDropdown = nil
+
+    local function getServerPlayerNames()
+        local names = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                table.insert(names, plr.Name)
+            end
         end
-        local part = obj:FindFirstChildWhichIsA("BasePart", true)
-        return part and part.Position or nil
+        return names
     end
-    return nil
-end
 
-local function getClosestCarSpawner(fromPos)
-    local buttonsFolder = workspace:FindFirstChild("Prison_ITEMS") and workspace.Prison_ITEMS:FindFirstChild("buttons")
-    if not buttonsFolder then return nil, nil end
+    local function refreshFlingPlayerList()
+        if not flingDropdown then return end
+        local names = getServerPlayerNames()
+        pcall(function()
+            flingDropdown:Clear()
+            for _, name in ipairs(names) do
+                flingDropdown:Add(name)
+            end
+        end)
+    end
 
-    local bestItem = nil
-    local bestPos = nil
-    local bestDist = math.huge
+    local function getPartOrModelPosition(obj)
+        if not obj then return nil end
+        if obj:IsA("BasePart") then
+            return obj.Position
+        elseif obj:IsA("Model") then
+            if obj.PrimaryPart then
+                return obj.PrimaryPart.Position
+            end
+            local part = obj:FindFirstChildWhichIsA("BasePart", true)
+            return part and part.Position or nil
+        end
+        return nil
+    end
 
-    for _, child in ipairs(buttonsFolder:GetDescendants()) do
-        if child.Name == "Car Spawner" then
-            local pos = getPartOrModelPosition(child)
-            if pos then
-                local dist = (pos - fromPos).Magnitude
-                if dist < bestDist then
-                    bestDist = dist
-                    bestItem = child
-                    bestPos = pos
+    local function getClosestCarSpawner(fromPos)
+        local buttonsFolder = workspace:FindFirstChild("Prison_ITEMS") and workspace.Prison_ITEMS:FindFirstChild("buttons")
+        if not buttonsFolder then return nil, nil end
+
+        local bestItem = nil
+        local bestPos = nil
+        local bestDist = math.huge
+
+        for _, child in ipairs(buttonsFolder:GetDescendants()) do
+            if child.Name == "Car Spawner" then
+                local pos = getPartOrModelPosition(child)
+                if pos then
+                    local dist = (pos - fromPos).Magnitude
+                    if dist < bestDist then
+                        bestDist = dist
+                        bestItem = child
+                        bestPos = pos
+                    end
                 end
             end
         end
+
+        return bestItem, bestPos
     end
 
-    return bestItem, bestPos
-end
+    local function findAvailableVehicleSeat(nearPos, maxDist)
+        local bestSeat = nil
+        local bestDist = maxDist or 60
+        local carContainer = workspace:FindFirstChild("CarContainer")
 
-local function findAvailableVehicleSeat(nearPos, maxDist)
-    local bestSeat = nil
-    local bestDist = maxDist or 60
-    local carContainer = workspace:FindFirstChild("CarContainer")
-
-    if carContainer then
-        for _, car in ipairs(carContainer:GetChildren()) do
-            local s = car:FindFirstChildWhichIsA("VehicleSeat", true)
-            if s and not s.Occupant then
-                local d = (s.Position - nearPos).Magnitude
-                if d < bestDist then
-                    bestDist = d
-                    bestSeat = s
+        if carContainer then
+            for _, car in ipairs(carContainer:GetChildren()) do
+                local s = car:FindFirstChildWhichIsA("VehicleSeat", true)
+                if s and not s.Occupant then
+                    local d = (s.Position - nearPos).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        bestSeat = s
+                    end
                 end
             end
         end
-    end
 
-    if not bestSeat then
-        for _, v in ipairs(workspace:GetDescendants()) do
-            if v:IsA("VehicleSeat") and not v.Occupant then
-                local d = (v.Position - nearPos).Magnitude
-                if d < bestDist then
-                    bestDist = d
-                    bestSeat = v
+        if not bestSeat then
+            for _, v in ipairs(workspace:GetDescendants()) do
+                if v:IsA("VehicleSeat") and not v.Occupant then
+                    local d = (v.Position - nearPos).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        bestSeat = v
+                    end
                 end
             end
         end
+
+        return bestSeat
     end
 
-    return bestSeat
-end
+    local function sitInSeat(hum, root, seat)
+        if not hum or not root or not seat then return false end
+        hum.Sit = false
+        hum.PlatformStand = false
+        root.CFrame = seat.CFrame + Vector3.new(0, 2.2, 0)
+        task.wait(0.05)
+        pcall(function()
+            seat:Sit(hum)
+        end)
+        for _ = 1, 10 do
+            if hum.SeatPart == seat or seat.Occupant == hum then
+                return true
+            end
+            task.wait(0.05)
+        end
+        return hum.SeatPart ~= nil
+    end
 
-local function sitInSeat(hum, root, seat)
-    if not hum or not root or not seat then return false end
-    hum.Sit = false
-    hum.PlatformStand = false
-    root.CFrame = seat.CFrame + Vector3.new(0, 2.2, 0)
-    task.wait(0.05)
-    pcall(function()
-        seat:Sit(hum)
-    end)
-    for _ = 1, 10 do
-        if hum.SeatPart == seat or seat.Occupant == hum then
+    local function spawnAndEnterCar()
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not char or not root or not hum then return false end
+
+        local existingSeat = findAvailableVehicleSeat(root.Position, 50)
+        if existingSeat and sitInSeat(hum, root, existingSeat) then
             return true
         end
-        task.wait(0.05)
-    end
-    return hum.SeatPart ~= nil
-end
 
-local function spawnAndEnterCar()
-    local char = LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not char or not root or not hum then return false end
+        local spawner, spawnerPos = getClosestCarSpawner(root.Position)
+        if not spawner or not spawnerPos then
+            favenAI:Log("WARN", "No Car Spawner found in Prison_ITEMS.buttons.", true, "no_spawner")
+            return false
+        end
 
-    local existingSeat = findAvailableVehicleSeat(root.Position, 50)
-    if existingSeat and sitInSeat(hum, root, existingSeat) then
-        return true
-    end
+        local dir = (root.Position - spawnerPos)
+        local flatDir = Vector3.new(dir.X, 0, dir.Z)
+        if flatDir.Magnitude < 0.1 then
+            flatDir = Vector3.new(0, 0, 1)
+        else
+            flatDir = flatDir.Unit
+        end
 
-    local spawner, spawnerPos = getClosestCarSpawner(root.Position)
-    if not spawner or not spawnerPos then
-        favenAI:Log("WARN", "No Car Spawner found in Prison_ITEMS.buttons.", true, "no_spawner")
+        local standPos = spawnerPos + (flatDir * 4.5) + Vector3.new(0, 2, 0)
+        root.CFrame = CFrame.new(standPos, spawnerPos)
+        task.wait(0.15)
+
+        local ok, result = pcall(function()
+            local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+            local interact = InteractWithItem or (remotes and remotes:FindFirstChild("InteractWithItem"))
+            if not interact then
+                error("InteractWithItem remote missing")
+            end
+            return table.pack(interact:InvokeServer(spawner))
+        end)
+
+        if ok and result and result[1] == "Wait for the cooldown" then
+            favenAI:Log("WARN", "Car spawner is on cooldown.", true, "spawner_cd")
+        end
+
+        task.wait(0.65)
+        local seat = findAvailableVehicleSeat(root.Position, 65)
+        if seat then
+            return sitInSeat(hum, root, seat)
+        end
+
         return false
     end
 
-    local dir = (root.Position - spawnerPos)
-    local flatDir = Vector3.new(dir.X, 0, dir.Z)
-    if flatDir.Magnitude < 0.1 then
-        flatDir = Vector3.new(0, 0, 1)
-    else
-        flatDir = flatDir.Unit
-    end
+    local function getSeatedVehicleModelAndRoot(char)
+        if not char then return nil, nil end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local seat = hum and hum.SeatPart
 
-    local standPos = spawnerPos + (flatDir * 4.5) + Vector3.new(0, 2, 0)
-    root.CFrame = CFrame.new(standPos, spawnerPos)
-    task.wait(0.15)
-
-    local ok, result = pcall(function()
-        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-        local interact = InteractWithItem or (remotes and remotes:FindFirstChild("InteractWithItem"))
-        if not interact then
-            error("InteractWithItem remote missing")
-        end
-        return table.pack(interact:InvokeServer(spawner))
-    end)
-
-    if ok and result and result[1] == "Wait for the cooldown" then
-        favenAI:Log("WARN", "Car spawner is on cooldown.", true, "spawner_cd")
-    end
-
-    task.wait(0.65)
-    local seat = findAvailableVehicleSeat(root.Position, 65)
-    if seat then
-        return sitInSeat(hum, root, seat)
-    end
-
-    return false
-end
-
-local function getSeatedVehicleModelAndRoot(char)
-    if not char then return nil, nil end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    local seat = hum and hum.SeatPart
-
-    if not seat then
-        for _, v in ipairs(workspace:GetDescendants()) do
-            if v:IsA("VehicleSeat") and v.Occupant == hum then
-                seat = v
-                break
+        if not seat then
+            for _, v in ipairs(workspace:GetDescendants()) do
+                if v:IsA("VehicleSeat") and v.Occupant == hum then
+                    seat = v
+                    break
+                end
             end
         end
-    end
 
-    if not seat then
-        return nil, char:FindFirstChild("HumanoidRootPart")
-    end
-
-    local carContainer = workspace:FindFirstChild("CarContainer")
-    local car = seat
-    while car and car ~= workspace and (not carContainer or car.Parent ~= carContainer) do
-        car = car.Parent
-    end
-
-    if car and car:IsA("Model") then
-        local root = car.PrimaryPart or seat.AssemblyRootPart or seat
-        return car, root
-    end
-
-    return nil, seat.AssemblyRootPart or seat
-end
-
-local function setVehicleNoCollide(_carModel, char, enabled)
-    if char then
-        for _, part in ipairs(char:GetDescendants()) do
-            if part:IsA("BasePart") then
-                part.CanCollide = not enabled
-            end
+        if not seat then
+            return nil, char:FindFirstChild("HumanoidRootPart")
         end
-    end
-end
 
-local function clearFlingForces(rootObj)
-    if not rootObj then return end
-    for _, child in ipairs(rootObj:GetChildren()) do
-        if child.Name == "FavenSpinForce" then
-            child:Destroy()
+        local carContainer = workspace:FindFirstChild("CarContainer")
+        local car = seat
+        while car and car ~= workspace and (not carContainer or car.Parent ~= carContainer) do
+            car = car.Parent
         end
-    end
-end
 
-local function stopFlingLoop(restorePos)
-    flingToggleEnabled = false
-
-    if flingConn then
-        flingConn:Disconnect()
-        flingConn = nil
-    end
-    if flingStepConn then
-        flingStepConn:Disconnect()
-        flingStepConn = nil
-    end
-
-    local char = LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-
-    if char then
-        for _, part in ipairs(char:GetDescendants()) do
-            if part:IsA("BasePart") then
-                part.CanCollide = true
-                clearFlingForces(part)
-            end
+        if car and car:IsA("Model") then
+            local root = car.PrimaryPart or seat.AssemblyRootPart or seat
+            return car, root
         end
+
+        return nil, seat.AssemblyRootPart or seat
     end
 
-    local carContainer = workspace:FindFirstChild("CarContainer")
-    if carContainer then
-        for _, car in ipairs(carContainer:GetChildren()) do
-            for _, part in ipairs(car:GetDescendants()) do
+    local function setCharNoCollide(char, enabled)
+        if char then
+            for _, part in ipairs(char:GetDescendants()) do
                 if part:IsA("BasePart") then
+                    part.CanCollide = not enabled
+                end
+            end
+        end
+    end
+
+    local function clearFlingForces(rootObj)
+        if not rootObj then return end
+        for _, child in ipairs(rootObj:GetChildren()) do
+            if child.Name == "FavenSpinForce" then
+                child:Destroy()
+            end
+        end
+    end
+
+    local function stopFlingLoop(restorePos)
+        flingToggleEnabled = false
+
+        if flingConn then
+            flingConn:Disconnect()
+            flingConn = nil
+        end
+
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+        if char then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = true
                     clearFlingForces(part)
-                    part.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
                 end
             end
         end
-    end
 
-    if hum then
-        hum.PlatformStand = false
-        hum:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
-        hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, true)
-        hum.AutoRotate = true
-    end
-
-    if restorePos and savedFlingCFrame and root then
-        pcall(function()
-            if hum then hum.Sit = false end
-            task.wait(0.05)
-            root.CFrame = savedFlingCFrame + Vector3.new(0, 2, 0)
-            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-            root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-        end)
-    end
-
-    savedFlingCFrame = nil
-end
-
-local function moveVehicleToPosition(carModel, strikePart, targetCF)
-    if carModel and carModel:IsA("Model") then
-        pcall(function()
-            carModel:PivotTo(targetCF)
-        end)
-    elseif strikePart and strikePart:IsA("BasePart") then
-        strikePart.CFrame = targetCF
-    end
-end
-
-local function startFlingLoop()
-    stopFlingLoop(false)
-    flingToggleEnabled = true
-
-    if not flingTargetPlayer or not flingTargetPlayer.Parent then
-        flingToggleEnabled = false
-        favenAI:Log("WARN", "Select a target player in Fling first.", true, "fling_no_plr")
-        return
-    end
-
-    local char = LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not char or not root or not hum or hum.Health <= 0 then
-        flingToggleEnabled = false
-        return
-    end
-
-    savedFlingCFrame = root.CFrame
-    favenAI:Log("INFO", "Spawning car & flinging " .. flingTargetPlayer.Name, true, "fling_start")
-
-    task.spawn(function()
-        if not hum.SeatPart then
-            local seated = spawnAndEnterCar()
-            if not seated or not flingToggleEnabled then
-                if flingToggleEnabled then
-                    favenAI:Log("WARN", "Could not enter a vehicle seat; Fling cancelled.", true, "fling_no_seat")
+        local carContainer = workspace:FindFirstChild("CarContainer")
+        if carContainer then
+            for _, car in ipairs(carContainer:GetChildren()) do
+                for _, part in ipairs(car:GetDescendants()) do
+                    if part:IsA("BasePart") then
+                        clearFlingForces(part)
+                        part.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+                    end
                 end
-                stopFlingLoop(true)
-                return
             end
         end
 
-        task.wait(0.1)
-        if not flingToggleEnabled then return end
-
-        local lastSnapTime = 0
-
-        local function applyFlingStep()
-            if not flingToggleEnabled then
-                stopFlingLoop(true)
-                return
-            end
-
-            if not flingTargetPlayer or not flingTargetPlayer.Parent or not Players:FindFirstChild(flingTargetPlayer.Name) then
-                stopFlingLoop(true)
-                favenAI:Log("INFO", "Target left; Fling stopped.", true, "fling_left")
-                return
-            end
-
-            local curChar = LocalPlayer.Character
-            local curRoot = curChar and curChar:FindFirstChild("HumanoidRootPart")
-            local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
-            if not curChar or not curRoot or not curHum or curHum.Health <= 0 then
-                return
-            end
-
-            local tChar = flingTargetPlayer.Character
-            local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
-            local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
-            if not tChar or not tRoot or (tHum and tHum.Health <= 0) then
-                return
-            end
-
-            local carModel, strikePart = getSeatedVehicleModelAndRoot(curChar)
-            if not strikePart then return end
-
-            setVehicleNoCollide(carModel, curChar, true)
-
-            local now = tick()
-            local predictedPos = tRoot.Position + (tRoot.AssemblyLinearVelocity * flingPredictionScale)
-
-            if now - lastSnapTime >= 0.06 then
-                lastSnapTime = now
-                local alignCF = CFrame.new(predictedPos - Vector3.new(0, 1, 0), predictedPos + tRoot.CFrame.LookVector)
-                moveVehicleToPosition(carModel, strikePart, alignCF)
-            end
-
-            local bav = strikePart:FindFirstChild("FavenSpinForce")
-            if not bav then
-                bav = Instance.new("BodyAngularVelocity")
-                bav.Name = "FavenSpinForce"
-                bav.MaxTorque = Vector3.new(1e7, 1e7, 1e7)
-                bav.P = 1e5
-                bav.Parent = strikePart
-            end
-
-            bav.AngularVelocity = Vector3.new(1800, 6500, 1800)
-            strikePart.AssemblyAngularVelocity = Vector3.new(1800, 6500, 1800)
-            strikePart.AssemblyLinearVelocity = ((tRoot.Position - strikePart.Position).Unit * 220) + Vector3.new(0, 180, 0)
+        if hum then
+            hum.PlatformStand = false
+            hum:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+            hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, true)
+            hum.AutoRotate = true
         end
 
-        flingConn = RunService.Heartbeat:Connect(applyFlingStep)
+        if restorePos and savedFlingCFrame and root then
+            pcall(function()
+                if hum then hum.Sit = false end
+                task.wait(0.05)
+                root.CFrame = savedFlingCFrame + Vector3.new(0, 2, 0)
+                root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+            end)
+        end
+
+        savedFlingCFrame = nil
+    end
+
+    local function moveVehicleToPosition(carModel, strikePart, targetCF)
+        if carModel and carModel:IsA("Model") then
+            pcall(function()
+                carModel:PivotTo(targetCF)
+            end)
+        elseif strikePart and strikePart:IsA("BasePart") then
+            strikePart.CFrame = targetCF
+        end
+    end
+
+    local function startFlingLoop()
+        stopFlingLoop(false)
+        flingToggleEnabled = true
+
+        if not flingTargetPlayer or not flingTargetPlayer.Parent then
+            flingToggleEnabled = false
+            favenAI:Log("WARN", "Select a target player in Fling first.", true, "fling_no_plr")
+            return
+        end
+
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not char or not root or not hum or hum.Health <= 0 then
+            flingToggleEnabled = false
+            return
+        end
+
+        savedFlingCFrame = root.CFrame
+        favenAI:Log("INFO", "Spawning car & flinging " .. flingTargetPlayer.Name, true, "fling_start")
+
+        task.spawn(function()
+            if not hum.SeatPart then
+                local seated = spawnAndEnterCar()
+                if not seated or not flingToggleEnabled then
+                    if flingToggleEnabled then
+                        favenAI:Log("WARN", "Could not enter a vehicle seat; Fling cancelled.", true, "fling_no_seat")
+                    end
+                    stopFlingLoop(true)
+                    return
+                end
+            end
+
+            task.wait(0.1)
+            if not flingToggleEnabled then return end
+
+            local lastSnapTime = 0
+
+            flingConn = RunService.Heartbeat:Connect(function()
+                if not flingToggleEnabled then
+                    stopFlingLoop(true)
+                    return
+                end
+
+                if not flingTargetPlayer or not flingTargetPlayer.Parent or not Players:FindFirstChild(flingTargetPlayer.Name) then
+                    stopFlingLoop(true)
+                    favenAI:Log("INFO", "Target left; Fling stopped.", true, "fling_left")
+                    return
+                end
+
+                local curChar = LocalPlayer.Character
+                local curRoot = curChar and curChar:FindFirstChild("HumanoidRootPart")
+                local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
+                if not curChar or not curRoot or not curHum or curHum.Health <= 0 then
+                    return
+                end
+
+                local tChar = flingTargetPlayer.Character
+                local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
+                local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
+                if not tChar or not tRoot or (tHum and tHum.Health <= 0) then
+                    return
+                end
+
+                local carModel, strikePart = getSeatedVehicleModelAndRoot(curChar)
+                if not strikePart then return end
+
+                setCharNoCollide(curChar, true)
+
+                local now = tick()
+                local predictedPos = tRoot.Position + (tRoot.AssemblyLinearVelocity * flingPredictionScale)
+
+                if now - lastSnapTime >= 0.06 then
+                    lastSnapTime = now
+                    local alignCF = CFrame.new(predictedPos - Vector3.new(0, 1, 0), predictedPos + tRoot.CFrame.LookVector)
+                    moveVehicleToPosition(carModel, strikePart, alignCF)
+                end
+
+                local bav = strikePart:FindFirstChild("FavenSpinForce")
+                if not bav then
+                    bav = Instance.new("BodyAngularVelocity")
+                    bav.Name = "FavenSpinForce"
+                    bav.MaxTorque = Vector3.new(1e7, 1e7, 1e7)
+                    bav.P = 1e5
+                    bav.Parent = strikePart
+                end
+
+                bav.AngularVelocity = Vector3.new(1800, 6500, 1800)
+                strikePart.AssemblyAngularVelocity = Vector3.new(1800, 6500, 1800)
+                strikePart.AssemblyLinearVelocity = ((tRoot.Position - strikePart.Position).Unit * 220) + Vector3.new(0, 180, 0)
+            end)
+        end)
+    end
+
+    flingDropdown = flingChan:Dropdown("Server Players", getServerPlayerNames(), function(choice)
+        flingTargetPlayer = Players:FindFirstChild(choice)
+    end)
+
+    flingChan:Seperator()
+
+    flingChan:Button("Refresh Players", function()
+        refreshFlingPlayerList()
+    end)
+
+    flingChan:Seperator()
+
+    flingChan:Toggle("Hunt & Fling Target", false, function(stateVal)
+        flingToggleEnabled = stateVal
+        if stateVal then
+            startFlingLoop()
+        else
+            stopFlingLoop(true)
+        end
+    end)
+
+    flingChan:Seperator()
+
+    flingChan:Button("Reset Character", function()
+        flingToggleEnabled = false
+        stopFlingLoop(false)
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum.Health = 0
+        end
+    end)
+
+    Players.PlayerAdded:Connect(function()
+        refreshFlingPlayerList()
+    end)
+
+    Players.PlayerRemoving:Connect(function(plr)
+        if flingTargetPlayer == plr then
+            flingTargetPlayer = nil
+            if flingToggleEnabled then
+                flingToggleEnabled = false
+                stopFlingLoop(true)
+                favenAI:Log("INFO", "Target left the game; Fling stopped.", true, "fling_rem")
+            end
+        end
+        refreshFlingPlayerList()
     end)
 end
 
-flingDropdown = flingChan:Dropdown("Server Players", getServerPlayerNames(), function(choice)
-    flingTargetPlayer = Players:FindFirstChild(choice)
-end)
+do
+    local teleportList = {
+        ["Town Store"] = CFrame.new(438, 12, 1167),
+        ["Secret Highway Room"] = CFrame.new(-36, 11, 1290),
+        ["Cells"] = CFrame.new(919, 100, 2448),
+        ["Guard Room"] = CFrame.new(817, 101, 2229),
+        ["Waiting Room"] = CFrame.new(703, 100, 2247),
+        ["Waiting Room 2"] = CFrame.new(766, 100, 2236),
+        ["Cafeteria"] = CFrame.new(900, 100, 2261),
+        ["Cafeteria Inside"] = CFrame.new(906, 100, 2232),
+        ["Yard"] = CFrame.new(803, 98, 2544),
+        ["Yard Tower"] = CFrame.new(831, 126, 2598),
+        ["Roof"] = CFrame.new(920, 132, 2232),
+        ["Crim Base"] = CFrame.new(-943, 94, 2056),
+        ["Secret Room"] = CFrame.new(680, 100, 2330),
+        ["Sniper Tower"] = CFrame.new(-297, 114, 2023),
+        ["Sewer"] = CFrame.new(917, 79, 2109),
+        ["Sewer 2"] = CFrame.new(917, 79, 2431),
+        ["Neutral Spawn"] = CFrame.new(868, 40, 2342)
+    }
 
-flingChan:Seperator()
+    local teleportOptions = {
+        "Town Store",
+        "Secret Highway Room",
+        "Cells",
+        "Guard Room",
+        "Waiting Room",
+        "Waiting Room 2",
+        "Cafeteria",
+        "Cafeteria Inside",
+        "Yard",
+        "Yard Tower",
+        "Roof",
+        "Crim Base",
+        "Secret Room",
+        "Sniper Tower",
+        "Sewer",
+        "Sewer 2",
+        "Neutral Spawn"
+    }
 
-flingChan:Button("Refresh Players", function()
-    refreshFlingPlayerList()
-end)
+    local selectedTeleportLocation = teleportOptions[1]
+    local globalTeleportMethod = "CFrame"
+    local isCoolingDown = false
+    local coolDownTimer = 0
+    local customSpawnCF = nil
 
-flingChan:Seperator()
-
-flingChan:Toggle("Hunt & Fling Target", false, function(state)
-    flingToggleEnabled = state
-    if state then
-        startFlingLoop()
-    else
-        stopFlingLoop(true)
-    end
-end)
-
-flingChan:Seperator()
-
-flingChan:Button("Reset Character", function()
-    flingToggleEnabled = false
-    stopFlingLoop(false)
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if hum then
-        hum.Health = 0
-    end
-end)
-
-Players.PlayerAdded:Connect(function()
-    refreshFlingPlayerList()
-end)
-
-Players.PlayerRemoving:Connect(function(plr)
-    if flingTargetPlayer == plr then
-        flingTargetPlayer = nil
-        if flingToggleEnabled then
-            flingToggleEnabled = false
-            stopFlingLoop(true)
-            favenAI:Log("INFO", "Target left the game; Fling stopped.", true, "fling_rem")
+    LocalPlayer.CharacterAdded:Connect(function(char)
+        if not customSpawnCF then return end
+        task.wait(0.5)
+        local hrp = char:WaitForChild("HumanoidRootPart", 5)
+        if hrp then
+            hrp.CFrame = customSpawnCF + Vector3.new(0, 3, 0)
         end
-    end
-    refreshFlingPlayerList()
-end)
+    end)
 
-local teleportList = {
-    ["Town Store"] = CFrame.new(438, 12, 1167),
-    ["Secret Highway Room"] = CFrame.new(-36, 11, 1290),
-    ["Cells"] = CFrame.new(919, 100, 2448),
-    ["Guard Room"] = CFrame.new(817, 101, 2229),
-    ["Waiting Room"] = CFrame.new(703, 100, 2247),
-    ["Waiting Room 2"] = CFrame.new(766, 100, 2236),
-    ["Cafeteria"] = CFrame.new(900, 100, 2261),
-    ["Cafeteria Inside"] = CFrame.new(906, 100, 2232),
-    ["Yard"] = CFrame.new(803, 98, 2544),
-    ["Yard Tower"] = CFrame.new(831, 126, 2598),
-    ["Roof"] = CFrame.new(920, 132, 2232),
-    ["Crim Base"] = CFrame.new(-943, 94, 2056),
-    ["Secret Room"] = CFrame.new(680, 100, 2330),
-    ["Sniper Tower"] = CFrame.new(-297, 114, 2023),
-    ["Sewer"] = CFrame.new(917, 79, 2109),
-    ["Sewer 2"] = CFrame.new(917, 79, 2431),
-    ["Neutral Spawn"] = CFrame.new(868, 40, 2342)
-}
+    local function executeTeleport(cf)
+        if not cf or isCoolingDown then return end
 
-local teleportOptions = {
-    "Town Store",
-    "Secret Highway Room",
-    "Cells",
-    "Guard Room",
-    "Waiting Room",
-    "Waiting Room 2",
-    "Cafeteria",
-    "Cafeteria Inside",
-    "Yard",
-    "Yard Tower",
-    "Roof",
-    "Crim Base",
-    "Secret Room",
-    "Sniper Tower",
-    "Sewer",
-    "Sewer 2",
-    "Neutral Spawn"
-}
+        local char = LocalPlayer.Character
+        if not char then return end
 
-local selectedTeleportLocation = teleportOptions[1]
-local globalTeleportMethod = "CFrame"
-local isCoolingDown = false
-local coolDownTimer = 0
-local customSpawnCF = nil
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
 
-LocalPlayer.CharacterAdded:Connect(function(char)
-    if not customSpawnCF then return end
-    task.wait(0.5)
-    local hrp = char:WaitForChild("HumanoidRootPart", 5)
-    if hrp then
-        hrp.CFrame = customSpawnCF + Vector3.new(0, 3, 0)
-    end
-end)
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum.Sit = false
+            hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+            hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
+            hum.PlatformStand = true
+            hum.AutoRotate = false
+        end
 
-local function executeTeleport(cf)
-    if not cf or isCoolingDown then return end
+        if globalTeleportMethod == "CFrame" then
+            hrp.CFrame = cf + Vector3.new(0, 3, 0)
+            fixCharacterState()
+        elseif globalTeleportMethod == "Tween" then
+            favenAI:Try("TeleportTween", function()
+                local tweenInfo = TweenInfo.new(0.05, Enum.EasingStyle.Linear)
+                local tweenTo = TweenService:Create(hrp, tweenInfo, {CFrame = cf + Vector3.new(0, 3, 0)})
+                tweenTo:Play()
+                tweenTo.Completed:Wait()
+            end, false, "tp_tween_err")
+            fixCharacterState()
+        end
 
-    local char = LocalPlayer.Character
-    if not char then return end
+        isCoolingDown = true
+        coolDownTimer = 3
 
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return end
-
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if hum then
-        hum.Sit = false
-        hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
-        hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
-        hum.PlatformStand = true
-        hum.AutoRotate = false
+        task.spawn(function()
+            while coolDownTimer > 0 do
+                task.wait(1)
+                coolDownTimer -= 1
+            end
+            isCoolingDown = false
+        end)
     end
 
-    if globalTeleportMethod == "CFrame" then
-        hrp.CFrame = cf + Vector3.new(0, 3, 0)
-        fixCharacterState()
-    elseif globalTeleportMethod == "Tween" then
-        favenAI:Try("TeleportTween", function()
+    local tpDropdown = tpChannel:Dropdown("Select Location", teleportOptions, function(choice)
+        selectedTeleportLocation = choice
+    end)
+
+    tpChannel:Seperator()
+
+    tpChannel:Button("Teleport to Location", function()
+        if selectedTeleportLocation and teleportList[selectedTeleportLocation] then
+            executeTeleport(teleportList[selectedTeleportLocation])
+        end
+    end)
+
+    tpChannel:Seperator()
+
+    tpChannel:Button("Method: CFrame (Instant)", function()
+        globalTeleportMethod = "CFrame"
+        favenAI:Log("INFO", "Teleport Method set to CFrame", true, "tp_method_cf")
+    end)
+
+    tpChannel:Seperator()
+
+    tpChannel:Button("Method: Tween (Smooth)", function()
+        globalTeleportMethod = "Tween"
+        favenAI:Log("INFO", "Teleport Method set to Tween", true, "tp_method_tw")
+    end)
+
+    tpChannel:Seperator()
+
+    tpChannel:Button("Set Spawn Point", function()
+        local char = LocalPlayer.Character
+        if char and char:FindFirstChild("HumanoidRootPart") then
+            customSpawnCF = char.HumanoidRootPart.CFrame
+            favenAI:Log("INFO", "Custom spawn point saved", true, "spawn_saved")
+        end
+    end)
+
+    tpChannel:Seperator()
+
+    tpChannel:Button("Add Custom CFrame Point", function()
+        local char = LocalPlayer.Character
+        if not char then return end
+
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+
+        local name = "Custom_" .. tostring(math.random(1000, 9999))
+        teleportList[name] = hrp.CFrame
+        table.insert(teleportOptions, name)
+        selectedTeleportLocation = name
+
+        pcall(function()
+            tpDropdown:Add(name)
+        end)
+
+        favenAI:Log("INFO", "Added custom location: " .. name, true, "custom_tp_" .. name)
+    end)
+end
+
+do
+    local weaponLocations = {
+        ["MP5 Guards"] = Vector3.new(813, 97, 2229),
+        ["Remington 870 Guards"] = Vector3.new(820, 97, 2229),
+        ["M4A1 Guards"] = Vector3.new(847, 97, 2229),
+        ["M700 Guards"] = Vector3.new(835, 97, 2229),
+        ["Remington 870 Crims"] = Vector3.new(-938, 91, 2039),
+        ["AK-47 Crims"] = Vector3.new(-931, 91, 2039),
+        ["M700 Crims"] = Vector3.new(-920, 91, 2036),
+        ["FAL Crims"] = Vector3.new(-902, 91, 2047)
+    }
+
+    local weaponNames = {}
+    for name in pairs(weaponLocations) do
+        table.insert(weaponNames, name)
+    end
+
+    weaponTeleportsChan:Dropdown(
+        "Pick A Weapon",
+        weaponNames,
+        function(choice)
+            state.selectedWeapon = choice
+        end
+    )
+
+    weaponTeleportsChan:Seperator()
+
+    local function countOwnedGuns()
+        local char = LocalPlayer.Character
+        local backpack = LocalPlayer:FindFirstChild("Backpack")
+        local count = 0
+
+        local function countInContainer(container)
+            if not container then return end
+            for _, item in ipairs(container:GetChildren()) do
+                if item:IsA("Tool") then
+                    local name = item.Name:lower()
+                    if name:find("remington 870") or name:find("remington") or name:find("ak-47") or name:find("ak47") or name:find("m4a1") or name:find("m700") or name:find("mp5") or name:find("fal") then
+                        count += 1
+                    end
+                end
+            end
+        end
+
+        countInContainer(char)
+        countInContainer(backpack)
+        return count
+    end
+
+    local function waitForAliveCharacter()
+        while state.autoGrabWeaponsEnabled do
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if char and hrp and hum and hum.Health > 0 then
+                return char, hrp, hum
+            end
+            task.wait(0.2)
+        end
+        return nil, nil, nil
+    end
+
+    local function grabGunAndReturnNow(hrp, hum, targetPos, returnCF)
+        if not hrp or not hum or hum.Health <= 0 then return false end
+
+        if hum then
+            hum.Sit = false
+            hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+            hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
+            hum.PlatformStand = true
+            hum.AutoRotate = false
+        end
+
+        for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = false
+            end
+        end
+
+        favenAI:Try("GrabGunCycle", function()
             local tweenInfo = TweenInfo.new(0.05, Enum.EasingStyle.Linear)
-            local tweenTo = TweenService:Create(hrp, tweenInfo, {CFrame = cf + Vector3.new(0, 3, 0)})
+            local tweenTo = TweenService:Create(hrp, tweenInfo, {CFrame = CFrame.new(targetPos)})
             tweenTo:Play()
             tweenTo.Completed:Wait()
-        end, false, "tp_tween_err")
+
+            task.wait(0.25)
+
+            local tweenBack = TweenService:Create(hrp, tweenInfo, {CFrame = returnCF})
+            tweenBack:Play()
+            tweenBack.Completed:Wait()
+        end, false, "grab_gun_err")
+
         fixCharacterState()
-    end
-
-    isCoolingDown = true
-    coolDownTimer = 3
-
-    task.spawn(function()
-        while coolDownTimer > 0 do
-            task.wait(1)
-            coolDownTimer -= 1
-        end
-        isCoolingDown = false
-    end)
-end
-
-local tpDropdown = tpChannel:Dropdown("Select Location", teleportOptions, function(choice)
-    selectedTeleportLocation = choice
-end)
-
-tpChannel:Seperator()
-
-tpChannel:Button("Teleport to Location", function()
-    if selectedTeleportLocation and teleportList[selectedTeleportLocation] then
-        executeTeleport(teleportList[selectedTeleportLocation])
-    end
-end)
-
-tpChannel:Seperator()
-
-tpChannel:Button("Method: CFrame (Instant)", function()
-    globalTeleportMethod = "CFrame"
-    favenAI:Log("INFO", "Teleport Method set to CFrame", true, "tp_method_cf")
-end)
-
-tpChannel:Seperator()
-
-tpChannel:Button("Method: Tween (Smooth)", function()
-    globalTeleportMethod = "Tween"
-    favenAI:Log("INFO", "Teleport Method set to Tween", true, "tp_method_tw")
-end)
-
-tpChannel:Seperator()
-
-tpChannel:Button("Set Spawn Point", function()
-    local char = LocalPlayer.Character
-    if char and char:FindFirstChild("HumanoidRootPart") then
-        customSpawnCF = char.HumanoidRootPart.CFrame
-        favenAI:Log("INFO", "Custom spawn point saved", true, "spawn_saved")
-    end
-end)
-
-tpChannel:Seperator()
-
-tpChannel:Button("Add Custom CFrame Point", function()
-    local char = LocalPlayer.Character
-    if not char then return end
-
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return end
-
-    local name = "Custom_" .. tostring(math.random(1000, 9999))
-    teleportList[name] = hrp.CFrame
-    table.insert(teleportOptions, name)
-    selectedTeleportLocation = name
-
-    pcall(function()
-        tpDropdown:Add(name)
-    end)
-
-    favenAI:Log("INFO", "Added custom location: " .. name, true, "custom_tp_" .. name)
-end)
-
-local weaponLocations = {
-    ["MP5 Guards"] = Vector3.new(813, 97, 2229),
-    ["Remington 870 Guards"] = Vector3.new(820, 97, 2229),
-    ["M4A1 Guards"] = Vector3.new(847, 97, 2229),
-    ["M700 Guards"] = Vector3.new(835, 97, 2229),
-    ["Remington 870 Crims"] = Vector3.new(-938, 91, 2039),
-    ["AK-47 Crims"] = Vector3.new(-931, 91, 2039),
-    ["M700 Crims"] = Vector3.new(-920, 91, 2036),
-    ["FAL Crims"] = Vector3.new(-902, 91, 2047)
-}
-
-local weaponNames = {}
-for name in pairs(weaponLocations) do
-    table.insert(weaponNames, name)
-end
-
-weaponTeleportsChan:Dropdown(
-    "Pick A Weapon",
-    weaponNames,
-    function(choice)
-        selectedWeapon = choice
-    end
-)
-
-weaponTeleportsChan:Seperator()
-
-local function countOwnedGuns()
-    local char = LocalPlayer.Character
-    local backpack = LocalPlayer:FindFirstChild("Backpack")
-    local count = 0
-
-    local function countInContainer(container)
-        if not container then return end
-        for _, item in ipairs(container:GetChildren()) do
-            if item:IsA("Tool") then
-                local name = item.Name:lower()
-                if name:find("remington 870") or name:find("remington") or name:find("ak-47") or name:find("ak47") or name:find("m4a1") or name:find("m700") or name:find("mp5") or name:find("fal") then
-                    count += 1
-                end
-            end
-        end
-    end
-
-    countInContainer(char)
-    countInContainer(backpack)
-    return count
-end
-
-local function waitForAliveCharacter()
-    while autoGrabWeaponsEnabled do
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if char and hrp and hum and hum.Health > 0 then
-            return char, hrp, hum
-        end
-        task.wait(0.2)
-    end
-    return nil, nil, nil
-end
-
-local function grabGunAndReturnNow(hrp, hum, targetPos, returnCF)
-    if not hrp or not hum or hum.Health <= 0 then return false end
-
-    if hum then
-        hum.Sit = false
-        hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
-        hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
-        hum.PlatformStand = true
-        hum.AutoRotate = false
-    end
-
-    for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
-        if part:IsA("BasePart") then
-            part.CanCollide = false
-        end
-    end
-
-    favenAI:Try("GrabGunCycle", function()
-        local tweenInfo = TweenInfo.new(0.05, Enum.EasingStyle.Linear)
-        local tweenTo = TweenService:Create(hrp, tweenInfo, {CFrame = CFrame.new(targetPos)})
-        tweenTo:Play()
-        tweenTo.Completed:Wait()
-
-        task.wait(0.25)
-
-        local tweenBack = TweenService:Create(hrp, tweenInfo, {CFrame = returnCF})
-        tweenBack:Play()
-        tweenBack.Completed:Wait()
-    end, false, "grab_gun_err")
-
-    fixCharacterState()
-    return true
-end
-
-local function runAutoGrabSequence()
-    if autoGrabRunning then return end
-    autoGrabRunning = true
-
-    favenAI:Try("AutoGrabSequence", function()
-        while autoGrabWeaponsEnabled do
-            local char, hrp, hum = waitForAliveCharacter()
-            if not autoGrabWeaponsEnabled or not char or not hrp or not hum then
-                break
-            end
-
-            local gunCount = countOwnedGuns()
-            if gunCount < 2 then
-                local isCrim = (LocalPlayer.Team and LocalPlayer.Team.Name == "Criminals")
-                    or ((hrp.Position - Vector3.new(-943, 94, 2056)).Magnitude < (hrp.Position - Vector3.new(868, 40, 2342)).Magnitude)
-                local pos1 = isCrim
-                    and (ownsGamePass(1443271) and Vector3.new(-902, 91, 2047) or Vector3.new(-931, 91, 2039))
-                    or (ownsGamePass(643697197) and Vector3.new(847, 97, 2229) or Vector3.new(813, 97, 2229))
-                local pos2 = isCrim and Vector3.new(-938, 91, 2039) or Vector3.new(820, 97, 2229)
-
-                local startCF = hrp.CFrame
-                weaponCoolingDown = true
-
-                if gunCount == 0 then
-                    grabGunAndReturnNow(hrp, hum, pos1, startCF)
-                    task.wait(1.5)
-
-                    if autoGrabWeaponsEnabled then
-                        local curChar = LocalPlayer.Character
-                        local curHrp = curChar and curChar:FindFirstChild("HumanoidRootPart")
-                        local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
-                        if curChar and curHrp and curHum and curHum.Health > 0 and countOwnedGuns() == 0 then
-                            grabGunAndReturnNow(curHrp, curHum, pos2, startCF)
-                        end
-                    end
-                elseif gunCount == 1 then
-                    task.wait(1.5)
-                    if autoGrabWeaponsEnabled then
-                        local curChar = LocalPlayer.Character
-                        local curHrp = curChar and curChar:FindFirstChild("HumanoidRootPart")
-                        local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
-                        if curChar and curHrp and curHum and curHum.Health > 0 and countOwnedGuns() < 2 then
-                            grabGunAndReturnNow(curHrp, curHum, pos2, startCF)
-                        end
-                    end
-                end
-
-                task.delay(3.2, function()
-                    weaponCoolingDown = false
-                end)
-            end
-
-            task.wait(0.5)
-        end
-    end, false, "autograb_loop_err")
-
-    weaponCoolingDown = false
-    autoGrabRunning = false
-end
-
-weaponTeleportsChan:Toggle("Auto Grab Weapons", false, function(state)
-    autoGrabWeaponsEnabled = state
-    if state then
-        task.spawn(runAutoGrabSequence)
-    end
-end)
-
-weaponTeleportsChan:Seperator()
-
-weaponTeleportsChan:Button("Grab Guns", function()
-    if not selectedWeapon or weaponCoolingDown then return end
-    local targetPos = weaponLocations[selectedWeapon]
-    if targetPos then
-        task.spawn(function()
-            grabSingleGunAtPosition(targetPos)
-        end)
-    end
-end)
-
-aimSettingsChannel:Dropdown(
-    "Aimlock Mode",
-    {"None", "All Teams Aimlock", "Guard/Crim Aimlock"},
-    function(choice)
-        aimlockMode = choice
-    end
-)
-
-aimSettingsChannel:Seperator()
-
-aimSettingsChannel:Textbox(
-    "Aimlock Keybind",
-    "Type key (e.g. Q, E, F)",
-    false,
-    function(text)
-        local keyName = text:upper()
-        if Enum.KeyCode[keyName] then
-            aimlockKey = Enum.KeyCode[keyName]
-            favenAI:Log("INFO", "Keybind changed to " .. keyName, true, "keybind_" .. keyName)
-        end
-    end
-)
-
-aimSettingsChannel:Seperator()
-
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-    if gameProcessed then return end
-    if input.KeyCode == aimlockKey then
-        if aimlockMode ~= "None" then
-            Aiming = not Aiming
-            toggleSound:Play()
-            favenAI:Log("INFO", "Aimlock is " .. (Aiming and "On" or "Off"), true, "aimlock_toggle")
-        end
-    end
-end)
-
-aimSettingsChannel:Seperator()
-
-local triggerbotEnabled = false
-local lastTriggerbotFire = 0
-
-aimSettingsChannel:Toggle("Triggerbot", false, function(state)
-    triggerbotEnabled = state
-end)
-
-local function hasLineOfSight(camPos, targetPart, targetChar)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    local ignore = {}
-    if LocalPlayer.Character then
-        table.insert(ignore, LocalPlayer.Character)
-    end
-    params.FilterDescendantsInstances = ignore
-
-    local direction = targetPart.Position - camPos
-    local result = workspace:Raycast(camPos, direction, params)
-    if not result then
         return true
     end
-    return result.Instance and result.Instance:IsDescendantOf(targetChar)
+
+    local function runAutoGrabSequence()
+        if state.autoGrabRunning then return end
+        state.autoGrabRunning = true
+
+        favenAI:Try("AutoGrabSequence", function()
+            while state.autoGrabWeaponsEnabled do
+                local char, hrp, hum = waitForAliveCharacter()
+                if not state.autoGrabWeaponsEnabled or not char or not hrp or not hum then
+                    break
+                end
+
+                local gunCount = countOwnedGuns()
+                if gunCount < 2 then
+                    local isCrim = (LocalPlayer.Team and LocalPlayer.Team.Name == "Criminals")
+                        or ((hrp.Position - Vector3.new(-943, 94, 2056)).Magnitude < (hrp.Position - Vector3.new(868, 40, 2342)).Magnitude)
+                    local pos1 = isCrim
+                        and (ownsGamePass(1443271) and Vector3.new(-902, 91, 2047) or Vector3.new(-931, 91, 2039))
+                        or (ownsGamePass(643697197) and Vector3.new(847, 97, 2229) or Vector3.new(813, 97, 2229))
+                    local pos2 = isCrim and Vector3.new(-938, 91, 2039) or Vector3.new(820, 97, 2229)
+
+                    local startCF = hrp.CFrame
+                    state.weaponCoolingDown = true
+
+                    if gunCount == 0 then
+                        grabGunAndReturnNow(hrp, hum, pos1, startCF)
+                        task.wait(1.5)
+
+                        if state.autoGrabWeaponsEnabled then
+                            local curChar = LocalPlayer.Character
+                            local curHrp = curChar and curChar:FindFirstChild("HumanoidRootPart")
+                            local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
+                            if curChar and curHrp and curHum and curHum.Health > 0 and countOwnedGuns() == 0 then
+                                grabGunAndReturnNow(curHrp, curHum, pos2, startCF)
+                            end
+                        end
+                    elseif gunCount == 1 then
+                        task.wait(1.5)
+                        if state.autoGrabWeaponsEnabled then
+                            local curChar = LocalPlayer.Character
+                            local curHrp = curChar and curChar:FindFirstChild("HumanoidRootPart")
+                            local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
+                            if curChar and curHrp and curHum and curHum.Health > 0 and countOwnedGuns() < 2 then
+                                grabGunAndReturnNow(curHrp, curHum, pos2, startCF)
+                            end
+                        end
+                    end
+
+                    task.delay(3.2, function()
+                        state.weaponCoolingDown = false
+                    end)
+                end
+
+                task.wait(0.5)
+            end
+        end, false, "autograb_loop_err")
+
+        state.weaponCoolingDown = false
+        state.autoGrabRunning = false
+    end
+
+    weaponTeleportsChan:Toggle("Auto Grab Weapons", false, function(stateVal)
+        state.autoGrabWeaponsEnabled = stateVal
+        if stateVal then
+            task.spawn(runAutoGrabSequence)
+        end
+    end)
+
+    weaponTeleportsChan:Seperator()
+
+    weaponTeleportsChan:Button("Grab Guns", function()
+        if not state.selectedWeapon or state.weaponCoolingDown then return end
+        local targetPos = weaponLocations[state.selectedWeapon]
+        if targetPos then
+            task.spawn(function()
+                grabSingleGunAtPosition(targetPos)
+            end)
+        end
+    end)
 end
 
-local function getClosestEnemyInVision(cam)
-    if not cam then return nil end
-    local viewportCenter = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
-    local bestPart = nil
-    local bestDist = math.huge
+do
+    aimSettingsChannel:Dropdown(
+        "Aimlock Mode",
+        {"None", "All Teams Aimlock", "Guard/Crim Aimlock"},
+        function(choice)
+            state.aimlockMode = choice
+        end
+    )
 
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if IsValidTarget(plr, true) and plr.Character then
-            local aimPart = plr.Character:FindFirstChild("Head") or plr.Character:FindFirstChild("Torso") or plr.Character:FindFirstChild("UpperTorso")
-            if aimPart then
-                local screenPos, onScreen = cam:WorldToViewportPoint(aimPart.Position)
-                if onScreen and screenPos.Z > 0 and hasLineOfSight(cam.CFrame.Position, aimPart, plr.Character) then
-                    local distFromCenter = (Vector2.new(screenPos.X, screenPos.Y) - viewportCenter).Magnitude
-                    if distFromCenter < bestDist then
-                        bestDist = distFromCenter
+    aimSettingsChannel:Seperator()
+
+    aimSettingsChannel:Textbox(
+        "Aimlock Keybind",
+        "Type key (e.g. Q, E, F)",
+        false,
+        function(text)
+            local keyName = text:upper()
+            if Enum.KeyCode[keyName] then
+                state.aimlockKey = Enum.KeyCode[keyName]
+                favenAI:Log("INFO", "Keybind changed to " .. keyName, true, "keybind_" .. keyName)
+            end
+        end
+    )
+
+    aimSettingsChannel:Seperator()
+
+    UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed then return end
+        if input.KeyCode == state.aimlockKey then
+            if state.aimlockMode ~= "None" then
+                state.aiming = not state.aiming
+                toggleSound:Play()
+                favenAI:Log("INFO", "Aimlock is " .. (state.aiming and "On" or "Off"), true, "aimlock_toggle")
+            end
+        end
+    end)
+
+    aimSettingsChannel:Seperator()
+
+    local triggerbotEnabled = false
+    local lastTriggerbotFire = 0
+
+    aimSettingsChannel:Toggle("Triggerbot", false, function(stateVal)
+        triggerbotEnabled = stateVal
+    end)
+
+    local function hasLineOfSight(camPos, targetPart, targetChar)
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local ignore = {}
+        if LocalPlayer.Character then
+            table.insert(ignore, LocalPlayer.Character)
+        end
+        params.FilterDescendantsInstances = ignore
+
+        local direction = targetPart.Position - camPos
+        local result = workspace:Raycast(camPos, direction, params)
+        if not result then
+            return true
+        end
+        return result.Instance and result.Instance:IsDescendantOf(targetChar)
+    end
+
+    local function getClosestEnemyInVision(cam)
+        if not cam then return nil end
+        local viewportCenter = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+        local bestPart = nil
+        local bestDist = math.huge
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if IsValidTarget(plr, true) and plr.Character then
+                local aimPart = plr.Character:FindFirstChild("Head") or plr.Character:FindFirstChild("Torso") or plr.Character:FindFirstChild("UpperTorso")
+                if aimPart then
+                    local screenPos, onScreen = cam:WorldToViewportPoint(aimPart.Position)
+                    if onScreen and screenPos.Z > 0 and hasLineOfSight(cam.CFrame.Position, aimPart, plr.Character) then
+                        local distFromCenter = (Vector2.new(screenPos.X, screenPos.Y) - viewportCenter).Magnitude
+                        if distFromCenter < bestDist then
+                            bestDist = distFromCenter
+                            bestPart = aimPart
+                        end
+                    end
+                end
+            end
+        end
+
+        return bestPart
+    end
+
+    local function getNearestEnemyAnywhere(hrp)
+        if not hrp then return nil end
+        local bestPart = nil
+        local bestDist = math.huge
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if IsValidTarget(plr, true) and plr.Character then
+                local aimPart = plr.Character:FindFirstChild("Head") or plr.Character:FindFirstChild("Torso") or plr.Character:FindFirstChild("UpperTorso")
+                if aimPart then
+                    local dist = (aimPart.Position - hrp.Position).Magnitude
+                    if dist < bestDist then
+                        bestDist = dist
                         bestPart = aimPart
                     end
                 end
             end
         end
+
+        return bestPart
     end
 
-    return bestPart
-end
+    local lastWallbangFire = 0
 
-local function getNearestEnemyAnywhere(hrp)
-    if not hrp then return nil end
-    local bestPart = nil
-    local bestDist = math.huge
+    RunService.RenderStepped:Connect(function()
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not char or not hum or hum.Health <= 0 then return end
 
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if IsValidTarget(plr, true) and plr.Character then
-            local aimPart = plr.Character:FindFirstChild("Head") or plr.Character:FindFirstChild("Torso") or plr.Character:FindFirstChild("UpperTorso")
+        local now = tick()
+
+        if triggerbotEnabled then
+            local cam = workspace.CurrentCamera
+            local aimPart = getClosestEnemyInVision(cam)
             if aimPart then
-                local dist = (aimPart.Position - hrp.Position).Magnitude
-                if dist < bestDist then
-                    bestDist = dist
-                    bestPart = aimPart
+                local activeTool = selectCombatWeaponTool(char)
+                if activeTool and (now - lastTriggerbotFire >= getTargetDelay()) then
+                    lastTriggerbotFire = now
+                    fireWeaponAtPart(char, aimPart)
                 end
             end
         end
-    end
 
-    return bestPart
+        if state.wallbangAnywhereEnabled and hrp then
+            local wallTargetPart = getNearestEnemyAnywhere(hrp)
+            if wallTargetPart then
+                local activeTool = selectCombatWeaponTool(char)
+                if activeTool and (now - lastWallbangFire >= getTargetDelay()) then
+                    lastWallbangFire = now
+                    fireWeaponAtPart(char, wallTargetPart)
+                end
+            end
+        end
+    end)
 end
 
-local lastWallbangFire = 0
+do
+    weaponModsChan:Toggle("Auto Reload (Press R)", false, function(stateVal)
+        state.autoReloadKeyEnabled = stateVal
+    end)
 
-RunService.RenderStepped:Connect(function()
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not char or not hum or hum.Health <= 0 then return end
+    weaponModsChan:Seperator()
 
-    local now = tick()
+    weaponModsChan:Toggle("Shoot Through Walls (Anywhere)", false, function(stateVal)
+        state.wallbangAnywhereEnabled = stateVal
+    end)
 
-    if triggerbotEnabled then
-        local cam = workspace.CurrentCamera
-        local aimPart = getClosestEnemyInVision(cam)
-        if aimPart then
-            local activeTool = selectCombatWeaponTool(char)
-            if activeTool and (now - lastTriggerbotFire >= getTargetDelay()) then
-                lastTriggerbotFire = now
-                fireWeaponAtPart(char, aimPart)
-            end
+    weaponModsChan:Seperator()
+
+    weaponModsChan:Button("Automatic Weapon", function()
+        favenAI:ApplyWeaponMods(LocalPlayer.Character, false, state.autoFastFireEnabled, true, true)
+    end)
+
+    weaponModsChan:Seperator()
+
+    weaponModsChan:Slider("Fire Rate (RPS)", 1, 30, 15, function(value)
+        state.weaponFireRate = value
+        if state.autoFastFireEnabled then
+            favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, false, false)
         end
-    end
+    end)
 
-    if wallbangAnywhereEnabled and hrp then
-        local wallTargetPart = getNearestEnemyAnywhere(hrp)
-        if wallTargetPart then
-            local activeTool = selectCombatWeaponTool(char)
-            if activeTool and (now - lastWallbangFire >= getTargetDelay()) then
-                lastWallbangFire = now
-                fireWeaponAtPart(char, wallTargetPart)
-            end
+    weaponModsChan:Seperator()
+
+    weaponModsChan:Toggle("Auto Fast Fire", false, function(stateVal)
+        state.autoFastFireEnabled = stateVal
+        if stateVal then
+            favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, true, false)
         end
-    end
-end)
+    end)
 
-weaponModsChan:Toggle("Auto Reload (Press R)", false, function(state)
-    autoReloadKeyEnabled = state
-end)
+    weaponModsChan:Seperator()
 
-weaponModsChan:Seperator()
-
-weaponModsChan:Toggle("Shoot Through Walls (Anywhere)", false, function(state)
-    wallbangAnywhereEnabled = state
-end)
-
-weaponModsChan:Seperator()
-
-weaponModsChan:Button("Automatic Weapon", function()
-    favenAI:ApplyWeaponMods(LocalPlayer.Character, false, autoFastFireEnabled, true, true)
-end)
-
-weaponModsChan:Seperator()
-
-weaponModsChan:Slider("Fire Rate (RPS)", 1, 30, 15, function(value)
-    weaponFireRate = value
-    if autoFastFireEnabled then
-        favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, false, false)
-    end
-end)
-
-weaponModsChan:Seperator()
-
-weaponModsChan:Toggle("Auto Fast Fire", false, function(state)
-    autoFastFireEnabled = state
-    if state then
+    weaponModsChan:Button("Apply Fire Rate Now", function()
         favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, true, false)
-    end
-end)
+    end)
 
-weaponModsChan:Seperator()
+    weaponModsChan:Seperator()
 
-weaponModsChan:Button("Apply Fire Rate Now", function()
-    favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, true, false)
-end)
+    weaponModsChan:Button("Inspect Equipped Weapon", function()
+        local char = LocalPlayer.Character
+        local tool = char and char:FindFirstChildOfClass("Tool")
+        favenAI:InspectTool(tool)
+    end)
 
-weaponModsChan:Seperator()
+    weaponModsChan:Seperator()
 
-weaponModsChan:Button("Inspect Equipped Weapon", function()
-    local char = LocalPlayer.Character
-    local tool = char and char:FindFirstChildOfClass("Tool")
-    favenAI:InspectTool(tool)
-end)
+    weaponModsChan:Button("Print Diagnostic Log", function()
+        favenAI:PrintDiagnostics()
+    end)
 
-weaponModsChan:Seperator()
+    weaponModsChan:Seperator()
 
-weaponModsChan:Button("Print AI Error Log", function()
-    favenAI:PrintDiagnostics()
-end)
+    local NoCollideTools = false
 
-weaponModsChan:Seperator()
+    weaponModsChan:Toggle("NoCollide Tools", false, function(stateVal)
+        NoCollideTools = stateVal
+    end)
 
-local NoCollideTools = false
-
-weaponModsChan:Toggle("NoCollide Tools", false, function(state)
-    NoCollideTools = state
-end)
-
-local function makeToolNonCollide(tool)
-    for _, obj in ipairs(tool:GetDescendants()) do
-        if obj:IsA("BasePart") then
-            obj.CanCollide = false
+    local function makeToolNonCollide(tool)
+        for _, obj in ipairs(tool:GetDescendants()) do
+            if obj:IsA("BasePart") then
+                obj.CanCollide = false
+            end
         end
     end
+
+    RunService.Heartbeat:Connect(function()
+        if state.autoFastFireEnabled and LocalPlayer.Character then
+            for _, tbl in ipairs(state.cachedWeaponTables) do
+                if type(tbl) == "table" then
+                    patchWeaponTable(tbl, false, true, false)
+                end
+            end
+        end
+
+        if not NoCollideTools then return end
+
+        local char = LocalPlayer.Character
+        if not char then return end
+
+        for _, tool in ipairs(char:GetChildren()) do
+            if tool:IsA("Tool") then
+                makeToolNonCollide(tool)
+            end
+        end
+
+        for _, tool in ipairs(LocalPlayer.Backpack:GetChildren()) do
+            if tool:IsA("Tool") then
+                makeToolNonCollide(tool)
+            end
+        end
+    end)
 end
 
-RunService.Heartbeat:Connect(function()
-    if autoFastFireEnabled and LocalPlayer.Character then
-        for _, tbl in ipairs(cachedWeaponTables) do
-            if type(tbl) == "table" then
-                patchWeaponTable(tbl, false, true, false)
+do
+    settingsChannel:Toggle(
+        "Anti AFK",
+        false,
+        function(bool)
+            if bool then
+                if _G.AntiAFKConnection then
+                    _G.AntiAFKConnection:Disconnect()
+                end
+
+                _G.AntiAFKConnection = LocalPlayer.Idled:Connect(function()
+                    game:GetService("VirtualUser"):Button2Down(Vector2.new(), workspace.CurrentCamera.CFrame)
+                    task.wait(1)
+                    game:GetService("VirtualUser"):Button2Up(Vector2.new(), workspace.CurrentCamera.CFrame)
+                end)
+            else
+                if _G.AntiAFKConnection then
+                    _G.AntiAFKConnection:Disconnect()
+                    _G.AntiAFKConnection = nil
+                end
             end
         end
-    end
+    )
 
-    if not NoCollideTools then return end
+    settingsChannel:Seperator()
 
-    local char = LocalPlayer.Character
-    if not char then return end
+    local fullbrightLoop = nil
 
-    for _, tool in ipairs(char:GetChildren()) do
-        if tool:IsA("Tool") then
-            makeToolNonCollide(tool)
-        end
-    end
-
-    for _, tool in ipairs(LocalPlayer.Backpack:GetChildren()) do
-        if tool:IsA("Tool") then
-            makeToolNonCollide(tool)
-        end
-    end
-end)
-
-settingsChannel:Toggle(
-    "Anti AFK",
-    false,
-    function(bool)
-        if bool then
-            if _G.AntiAFKConnection then
-                _G.AntiAFKConnection:Disconnect()
-            end
-
-            _G.AntiAFKConnection = LocalPlayer.Idled:Connect(function()
-                game:GetService("VirtualUser"):Button2Down(Vector2.new(), workspace.CurrentCamera.CFrame)
-                task.wait(1)
-                game:GetService("VirtualUser"):Button2Up(Vector2.new(), workspace.CurrentCamera.CFrame)
-            end)
-        else
-            if _G.AntiAFKConnection then
-                _G.AntiAFKConnection:Disconnect()
-                _G.AntiAFKConnection = nil
+    settingsChannel:Toggle(
+        "Loop Day",
+        false,
+        function(bool)
+            if bool then
+                if fullbrightLoop then fullbrightLoop:Disconnect() end
+                fullbrightLoop = RunService.RenderStepped:Connect(function()
+                    Lighting.Brightness = 2
+                    Lighting.ClockTime = 14
+                    Lighting.FogEnd = 100000
+                    Lighting.GlobalShadows = false
+                    Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
+                end)
+            else
+                if fullbrightLoop then
+                    fullbrightLoop:Disconnect()
+                    fullbrightLoop = nil
+                end
             end
         end
-    end
-)
+    )
 
-settingsChannel:Seperator()
+    settingsChannel:Seperator()
 
-local fullbrightLoop = nil
+    settingsChannel:Button(
+        "Boost FPS",
+        function()
+            favenAI:Try("BoostFPS", function()
+                local Terrain = workspace:FindFirstChildOfClass("Terrain")
 
-settingsChannel:Toggle(
-    "Loop Day",
-    false,
-    function(bool)
-        if bool then
-            if fullbrightLoop then fullbrightLoop:Disconnect() end
-            fullbrightLoop = RunService.RenderStepped:Connect(function()
-                Lighting.Brightness = 2
-                Lighting.ClockTime = 14
-                Lighting.FogEnd = 100000
+                for _, obj in ipairs(workspace:GetDescendants()) do
+                    if obj:IsA("BasePart") then
+                        obj.Material = Enum.Material.SmoothPlastic
+                        obj.Reflectance = 0
+                    elseif obj:IsA("Decal") or obj:IsA("Texture") then
+                        obj.Transparency = 1
+                    end
+                end
+
+                for _, obj in ipairs(workspace:GetDescendants()) do
+                    if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Fire") or obj:IsA("Smoke") then
+                        obj.Enabled = false
+                    end
+                end
+
                 Lighting.GlobalShadows = false
-                Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
-            end)
-        else
+                Lighting.FogEnd = 9e9
+                Lighting.Brightness = 1
+
+                if Terrain then
+                    Terrain.WaterWaveSize = 0
+                    Terrain.WaterWaveSpeed = 0
+                    Terrain.WaterTransparency = 1
+                end
+            end, true, "fps_err")
+        end
+    )
+
+    settingsChannel:Seperator()
+
+    settingsChannel:Button(
+        "Reset Lighting",
+        function()
             if fullbrightLoop then
                 fullbrightLoop:Disconnect()
                 fullbrightLoop = nil
             end
+            favenAI:Try("ResetLighting", function()
+                Lighting.Brightness = 1
+                Lighting.ClockTime = 12
+                Lighting.FogEnd = 10000
+                Lighting.GlobalShadows = true
+                Lighting.OutdoorAmbient = Color3.fromRGB(140, 140, 140)
+            end, true, "reset_light_err")
+            favenAI:Log("INFO", "Lighting reset to default", true, "light_reset_ok")
         end
-    end
-)
-
-settingsChannel:Seperator()
-
-settingsChannel:Button(
-    "Boost FPS",
-    function()
-        favenAI:Try("BoostFPS", function()
-            local Terrain = workspace:FindFirstChildOfClass("Terrain")
-
-            for _, obj in ipairs(workspace:GetDescendants()) do
-                if obj:IsA("BasePart") then
-                    obj.Material = Enum.Material.SmoothPlastic
-                    obj.Reflectance = 0
-                elseif obj:IsA("Decal") or obj:IsA("Texture") then
-                    obj.Transparency = 1
-                end
-            end
-
-            for _, obj in ipairs(workspace:GetDescendants()) do
-                if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Fire") or obj:IsA("Smoke") then
-                    obj.Enabled = false
-                end
-            end
-
-            Lighting.GlobalShadows = false
-            Lighting.FogEnd = 9e9
-            Lighting.Brightness = 1
-
-            if Terrain then
-                Terrain.WaterWaveSize = 0
-                Terrain.WaterWaveSpeed = 0
-                Terrain.WaterTransparency = 1
-            end
-        end, true, "fps_err")
-    end
-)
-
-settingsChannel:Seperator()
-
-settingsChannel:Button(
-    "Reset Lighting",
-    function()
-        if fullbrightLoop then
-            fullbrightLoop:Disconnect()
-            fullbrightLoop = nil
-        end
-        favenAI:Try("ResetLighting", function()
-            Lighting.Brightness = 1
-            Lighting.ClockTime = 12
-            Lighting.FogEnd = 10000
-            Lighting.GlobalShadows = true
-            Lighting.OutdoorAmbient = Color3.fromRGB(140, 140, 140)
-        end, true, "reset_light_err")
-        favenAI:Log("INFO", "Lighting reset to default", true, "light_reset_ok")
-    end
-)
+    )
+end
