@@ -3,7 +3,6 @@
 -- Credits | dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb | favenAI built-in assistant
 
 
-
 local DiscordLib = loadstring(game:HttpGet"https://raw.githubusercontent.com/dawid-scripts/UI-Libs/main/discord%20lib.txt")()
 
 local win = DiscordLib:Window("faven.lua")
@@ -93,6 +92,12 @@ local function isAmmoKey(k)
     return s:find("magsize") or s:find("maxammo") or s:find("ammo") or s:find("clip")
 end
 
+local function isAutoKey(k)
+    local s = tostring(k):lower()
+    return s == "auto" or s == "automatic" or s == "semiauto" or s == "semi_auto"
+        or s:find("firemode") or s:find("fire_mode") or s:find("autofire") or s:find("auto_fire")
+end
+
 local function writeTableValue(tbl, key, newVal)
     local wasReadOnly = false
     if type(isreadonly) == "function" and type(setreadonly) == "function" then
@@ -117,7 +122,7 @@ local function writeTableValue(tbl, key, newVal)
     return ok
 end
 
-local function patchWeaponTable(tbl, doReload, doFireRate)
+local function patchWeaponTable(tbl, doReload, doFireRate, doAuto)
     local changed = 0
     local delayVal = getTargetDelay()
 
@@ -146,6 +151,18 @@ local function patchWeaponTable(tbl, doReload, doFireRate)
                 if writeTableValue(tbl, k, false) then
                     changed += 1
                 end
+            elseif doAuto and isAutoKey(kl) then
+                local desired = (kl:find("semi")) and false or true
+                if v ~= desired and writeTableValue(tbl, k, desired) then
+                    changed += 1
+                end
+            end
+        elseif type(v) == "string" and doAuto and isAutoKey(k) then
+            local vl = v:lower()
+            if vl ~= "auto" and vl ~= "automatic" then
+                if writeTableValue(tbl, k, "Auto") then
+                    changed += 1
+                end
             end
         end
     end
@@ -172,7 +189,8 @@ local function scanHighUncGc(forceScan)
             if type(obj) == "table" then
                 local hasGunField = false
                 for k, v in pairs(obj) do
-                    if type(v) == "number" and (isFireKey(k) or isReloadKey(k) or isAmmoKey(k)) then
+                    if (type(v) == "number" and (isFireKey(k) or isReloadKey(k) or isAmmoKey(k)))
+                        or isAutoKey(k) then
                         hasGunField = true
                         break
                     end
@@ -186,13 +204,16 @@ local function scanHighUncGc(forceScan)
                     for idx, uv in pairs(ups) do
                         if type(uv) == "table" then
                             for k, v in pairs(uv) do
-                                if type(v) == "number" and (isFireKey(k) or isReloadKey(k) or isAmmoKey(k)) then
+                                if (type(v) == "number" and (isFireKey(k) or isReloadKey(k) or isAmmoKey(k)))
+                                    or isAutoKey(k) then
                                     table.insert(cachedWeaponTables, uv)
                                     break
                                 end
                             end
                         elseif type(uv) == "number" and isFireKey(idx) then
                             table.insert(cachedUpvalueTargets, { fn = obj, index = idx })
+                        elseif type(uv) == "boolean" and isAutoKey(idx) then
+                            table.insert(cachedUpvalueTargets, { fn = obj, index = idx, autoBool = true })
                         end
                     end
                 end
@@ -323,7 +344,7 @@ local function equipGunTool(char)
     return nil
 end
 
-function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc)
+function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc, doAuto)
     if not char then
         self:Log("WARN", "Weapon Mods skipped: Character missing.", true, "no_char_wmod")
         return
@@ -347,8 +368,17 @@ function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc)
                             item:SetAttribute(attrName, 999)
                             totalChanges += 1
                         end
-                    elseif type(attrVal) == "boolean" and doReload and tostring(attrName):lower():find("reload") then
-                        item:SetAttribute(attrName, false)
+                    elseif type(attrVal) == "boolean" then
+                        local al = tostring(attrName):lower()
+                        if doReload and al:find("reload") then
+                            item:SetAttribute(attrName, false)
+                            totalChanges += 1
+                        elseif doAuto and isAutoKey(al) then
+                            item:SetAttribute(attrName, not al:find("semi"))
+                            totalChanges += 1
+                        end
+                    elseif type(attrVal) == "string" and doAuto and isAutoKey(attrName) then
+                        item:SetAttribute(attrName, "Auto")
                         totalChanges += 1
                     end
                 end
@@ -374,12 +404,18 @@ function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc)
                     elseif doFireRate and (lname:find("debounce") or lname:find("cooldown")) then
                         desc.Value = false
                         totalChanges += 1
+                    elseif doAuto and isAutoKey(lname) then
+                        desc.Value = not lname:find("semi")
+                        totalChanges += 1
                     end
+                elseif desc:IsA("StringValue") and doAuto and isAutoKey(lname) then
+                    desc.Value = "Auto"
+                    totalChanges += 1
                 elseif desc:IsA("ModuleScript") then
                     self:Try("PatchModule:" .. desc.Name, function()
                         local modData = require(desc)
                         if type(modData) == "table" then
-                            totalChanges += patchWeaponTable(modData, doReload, doFireRate)
+                            totalChanges += patchWeaponTable(modData, doReload, doFireRate, doAuto)
                         end
                     end, false)
                 end
@@ -391,16 +427,23 @@ function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc)
 
     for _, tbl in ipairs(cachedWeaponTables) do
         if type(tbl) == "table" then
-            totalChanges += patchWeaponTable(tbl, doReload, doFireRate)
+            totalChanges += patchWeaponTable(tbl, doReload, doFireRate, doAuto)
         end
     end
 
-    if doFireRate and debug and debug.setupvalue then
+    if debug and debug.setupvalue then
         for _, entry in ipairs(cachedUpvalueTargets) do
             if type(entry.fn) == "function" then
-                local okSet = pcall(debug.setupvalue, entry.fn, entry.index, delayVal)
-                if okSet then
-                    totalChanges += 1
+                if entry.autoBool and doAuto then
+                    local okSet = pcall(debug.setupvalue, entry.fn, entry.index, true)
+                    if okSet then
+                        totalChanges += 1
+                    end
+                elseif not entry.autoBool and doFireRate then
+                    local okSet = pcall(debug.setupvalue, entry.fn, entry.index, delayVal)
+                    if okSet then
+                        totalChanges += 1
+                    end
                 end
             end
         end
@@ -414,14 +457,29 @@ function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc)
 end
 
 function favenAI:SmartInstantReload(char)
-    self:ApplyWeaponMods(char, true, autoFastFireEnabled, true)
+    if not char then
+        self:Log("WARN", "Instant Reload skipped: Character missing.", true, "no_char_reload")
+        return
+    end
 
-    local tool = equipGunTool(char)
+    local tool = nil
+    for _, item in ipairs(char:GetChildren()) do
+        if item:IsA("Tool") then
+            local name = item.Name:lower()
+            if not (name:find("taser") or name:find("arrest") or name:find("handcuff") or name:find("cuff") or name:find("keycard") or name:find("card") or name:find("donut") or name:find("hammer") or name:find("lunch") or name:find("chips") or name:find("chocolate") or name:find("soda") or name:find("dinner")) then
+                tool = item
+                break
+            end
+        end
+    end
+
+    self:ApplyWeaponMods(char, true, autoFastFireEnabled, false, false)
+
     local reloadRemote = FuncReload or (ReplicatedStorage:FindFirstChild("GunRemotes") and ReplicatedStorage.GunRemotes:FindFirstChild("FuncReload"))
     if tool and reloadRemote and reloadRemote:IsA("RemoteFunction") then
         task.spawn(function()
             self:Try("FuncReload:" .. tool.Name, function()
-                reloadRemote:InvokeServer()
+                reloadRemote:InvokeServer(tool)
             end, false, "func_reload_err")
         end)
     end
@@ -600,6 +658,72 @@ local function equipArrestTool(char)
     return nil
 end
 
+local function isPreferredHeavyOrAutoGun(nameLower)
+    return nameLower:find("mp5")
+        or nameLower:find("ak-47")
+        or nameLower:find("ak47")
+        or nameLower:find("fal")
+        or nameLower:find("m4a1")
+        or nameLower:find("remington 870")
+        or nameLower:find("remington")
+end
+
+local function isRegularSidearm(nameLower)
+    return nameLower:find("m9")
+        or nameLower:find("revolver")
+end
+
+local function selectCombatWeaponTool(char)
+    if not char then return nil end
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+
+    local allTools = {}
+    for _, item in ipairs(char:GetChildren()) do
+        if item:IsA("Tool") then
+            table.insert(allTools, item)
+        end
+    end
+    if backpack then
+        for _, item in ipairs(backpack:GetChildren()) do
+            if item:IsA("Tool") then
+                table.insert(allTools, item)
+            end
+        end
+    end
+
+    local priorityOrder = {
+        function(n) return n:find("mp5") ~= nil end,
+        function(n) return (n:find("ak-47") or n:find("ak47")) ~= nil end,
+        function(n) return n:find("fal") ~= nil end,
+        function(n) return n:find("m4a1") ~= nil end,
+        function(n) return (n:find("remington 870") or n:find("remington")) ~= nil end,
+    }
+
+    for _, matcher in ipairs(priorityOrder) do
+        for _, tool in ipairs(allTools) do
+            if matcher(tool.Name:lower()) then
+                if tool.Parent ~= char then
+                    tool.Parent = char
+                end
+                return tool
+            end
+        end
+    end
+
+    if #allTools == 1 then
+        local onlyTool = allTools[1]
+        if isRegularSidearm(onlyTool.Name:lower()) then
+            if onlyTool.Parent ~= char then
+                onlyTool.Parent = char
+            end
+            favenAI:ApplyWeaponMods(char, false, true, false, true)
+            return onlyTool
+        end
+    end
+
+    return nil
+end
+
 local function getBulletOrigin(char, tool)
     if tool then
         local muzzle = tool:FindFirstChild("Muzzle", true) or tool:FindFirstChild("Handle")
@@ -618,9 +742,9 @@ end
 local function fireWeaponAtPart(char, targetPart)
     if not char or not targetPart then return end
 
-    local chosenTool = equipGunTool(char)
+    local chosenTool = selectCombatWeaponTool(char)
     if not chosenTool then
-        favenAI:Log("WARN", "No gun tool found in Backpack or Character.", true, "no_gun_autokill")
+        favenAI:Log("WARN", "No valid combat gun available (MP5/AK-47/FAL/M4A1/Remington 870, or sole M9/Revolver).", true, "no_gun_autokill")
         return
     end
 
@@ -632,7 +756,8 @@ local function fireWeaponAtPart(char, targetPart)
 
     local origin = getBulletOrigin(char, chosenTool)
     local hitPos = targetPart.Position
-    local isShotgun = chosenTool.Name:lower():find("remington") ~= nil
+    local lname = chosenTool.Name:lower()
+    local isShotgun = (lname:find("remington 870") ~= nil) or (lname:find("remington") ~= nil)
     local rays = {}
 
     if isShotgun then
@@ -803,7 +928,7 @@ LocalPlayer.CharacterAdded:Connect(function(char)
     char.ChildAdded:Connect(function(child)
         if child:IsA("Tool") and autoFastFireEnabled then
             task.wait(0.1)
-            favenAI:ApplyWeaponMods(char, false, true, true)
+            favenAI:ApplyWeaponMods(char, false, true, true, false)
         end
     end)
 end)
@@ -1290,26 +1415,36 @@ combatAurasChan:Toggle("Keycard Aura", false, function(state)
     end
 end)
 
-local function hasGunInBackpackOrChar()
+local function hasCombatGunAvailable()
     local char = LocalPlayer.Character
+    if not char then return false end
     local backpack = LocalPlayer:FindFirstChild("Backpack")
-    local weaponsFound = false
-    
-    local function checkContainer(container)
-        if not container then return end
-        for _, item in ipairs(container:GetChildren()) do
+
+    local allTools = {}
+    for _, item in ipairs(char:GetChildren()) do
+        if item:IsA("Tool") then
+            table.insert(allTools, item)
+        end
+    end
+    if backpack then
+        for _, item in ipairs(backpack:GetChildren()) do
             if item:IsA("Tool") then
-                local name = item.Name:lower()
-                if name:find("remington") or name:find("ak") or name:find("m4") or name:find("m700") or name:find("mp5") or name:find("fal") then
-                    weaponsFound = true
-                end
+                table.insert(allTools, item)
             end
         end
     end
-    
-    checkContainer(char)
-    checkContainer(backpack)
-    return weaponsFound
+
+    for _, tool in ipairs(allTools) do
+        if isPreferredHeavyOrAutoGun(tool.Name:lower()) then
+            return true
+        end
+    end
+
+    if #allTools == 1 then
+        return isRegularSidearm(allTools[1].Name:lower())
+    end
+
+    return false
 end
 
 local function fixCharacterState()
@@ -1733,7 +1868,7 @@ RunService.Heartbeat:Connect(function()
             end
 
             if closestArrestPlr and closestArrestRoot and closestArrestChar then
-                positionUnderTarget(char, hrp, hum, closestArrestRoot, -3, 0)
+                positionUnderTarget(char, hrp, hum, closestArrestRoot, -1, 0)
                 underTargetSet = true
 
                 if now - lastArrestAuraInvoke >= 0.14 then
@@ -1816,7 +1951,7 @@ RunService.Heartbeat:Connect(function()
         local behindCF = targetHrp.CFrame * CFrame.new(0, 0, 2)
         hrp.CFrame = CFrame.new(behindCF.Position, targetHrp.Position)
 
-        if not hasGunInBackpackOrChar() then
+        if not hasCombatGunAvailable() then
             getBestWeapon()
         end
 
@@ -2686,7 +2821,7 @@ local function countOwnedGuns()
         for _, item in ipairs(container:GetChildren()) do
             if item:IsA("Tool") then
                 local name = item.Name:lower()
-                if name:find("remington") or name:find("ak") or name:find("m4") or name:find("m700") or name:find("mp5") or name:find("fal") then
+                if name:find("remington 870") or name:find("remington") or name:find("ak-47") or name:find("ak47") or name:find("m4a1") or name:find("m700") or name:find("mp5") or name:find("fal") then
                     count += 1
                 end
             end
@@ -2920,7 +3055,9 @@ RunService.RenderStepped:Connect(function()
     local cam = workspace.CurrentCamera
     local aimPart = getClosestEnemyInVision(cam)
     if aimPart then
-        cam.CFrame = CFrame.new(cam.CFrame.Position, aimPart.Position)
+        local activeTool = selectCombatWeaponTool(char)
+        if not activeTool then return end
+
         local now = tick()
         if now - lastTriggerbotFire >= getTargetDelay() then
             lastTriggerbotFire = now
@@ -2935,10 +3072,16 @@ end)
 
 weaponModsChan:Seperator()
 
+weaponModsChan:Button("Automatic Weapon", function()
+    favenAI:ApplyWeaponMods(LocalPlayer.Character, false, autoFastFireEnabled, true, true)
+end)
+
+weaponModsChan:Seperator()
+
 weaponModsChan:Slider("Fire Rate (RPS)", 1, 30, 15, function(value)
     weaponFireRate = value
     if autoFastFireEnabled then
-        favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, false)
+        favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, false, false)
     end
 end)
 
@@ -2947,14 +3090,14 @@ weaponModsChan:Seperator()
 weaponModsChan:Toggle("Auto Fast Fire", false, function(state)
     autoFastFireEnabled = state
     if state then
-        favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, true)
+        favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, true, false)
     end
 end)
 
 weaponModsChan:Seperator()
 
 weaponModsChan:Button("Apply Fire Rate Now", function()
-    favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, true)
+    favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, true, false)
 end)
 
 weaponModsChan:Seperator()
@@ -2991,7 +3134,7 @@ RunService.Heartbeat:Connect(function()
     if autoFastFireEnabled and LocalPlayer.Character then
         for _, tbl in ipairs(cachedWeaponTables) do
             if type(tbl) == "table" then
-                patchWeaponTable(tbl, false, true)
+                patchWeaponTable(tbl, false, true, false)
             end
         end
     end
