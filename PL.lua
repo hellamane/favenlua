@@ -52,7 +52,7 @@ local RemotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
 local InteractWithItem = RemotesFolder and RemotesFolder:FindFirstChild("InteractWithItem")
 local GiverPressed = RemotesFolder and RemotesFolder:FindFirstChild("GiverPressed")
 local ArrestPlayerRemote = RemotesFolder and RemotesFolder:FindFirstChild("ArrestPlayer")
-local SnackFolder = RemotesFolder and RemotesFolder:FindFirstChild("Snack")
+local SnackFolder = ReplicatedStorage:FindFirstChild("Snack")
 local SnackEatenRemote = SnackFolder and SnackFolder:FindFirstChild("SnackEaten")
 local MeleeEvent = ReplicatedStorage:FindFirstChild("meleeEvent")
 
@@ -1998,12 +1998,30 @@ RunService.Heartbeat:Connect(function()
             fireWeaponAtPart(char, targetTorso)
         end
     elseif state.autoArrestEnabled then
+        state.wasUnderFistAura = true
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = false
+            end
+        end
+        hrp.CFrame = getUndergroundStrafeCFrame(targetHrp, now)
+        hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+
         if now - state.lastInteractInvoke >= 0.22 then
             state.lastInteractInvoke = now
             taseTargetPlayer(char, state.selectedTargetPlayer, targetChar)
             task.wait(0.08)
             equipArrestTool(char)
-            invokeArrestPlayerRemote(state.selectedTargetPlayer, 1)
+            local okArrest, arrestRes = invokeArrestPlayerRemote(state.selectedTargetPlayer, 1)
+            local arrestedTeam = state.selectedTargetPlayer.Team and state.selectedTargetPlayer.Team.Name:lower()
+            if (okArrest and arrestRes == true) or (arrestedTeam ~= "inmates" and arrestedTeam ~= "inmate" and arrestedTeam ~= "criminals" and arrestedTeam ~= "criminal") then
+                if state.originalPositionBeforeTarget then
+                    hrp.CFrame = state.originalPositionBeforeTarget
+                end
+                fixCharacterState()
+                state.isExecutingTargetAction = false
+            end
         end
     end
 
@@ -2552,8 +2570,6 @@ do
             task.wait(0.1)
             if not flingToggleEnabled then return end
 
-            local lastAlignTime = 0
-
             flingConn = RunService.Heartbeat:Connect(function()
                 if not flingToggleEnabled then
                     stopFlingLoop(true)
@@ -2573,6 +2589,11 @@ do
                     return
                 end
 
+                if curRoot.Position.Y < -40 then
+                    stopFlingLoop(true)
+                    return
+                end
+
                 local tChar = flingTargetPlayer.Character
                 local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
                 local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
@@ -2583,29 +2604,23 @@ do
                 local carModel, strikePart = getSeatedVehicleModelAndRoot(curChar)
                 if not strikePart then return end
 
+                if not curHum.SeatPart and strikePart:IsA("VehicleSeat") and not strikePart.Occupant then
+                    pcall(function() strikePart:Sit(curHum) end)
+                end
+
                 setCharNoCollide(curChar, true)
 
-                local now = tick()
                 local predictedPos = tRoot.Position + (tRoot.AssemblyLinearVelocity * flingPredictionScale)
+                local toTarget = predictedPos - strikePart.Position
+                local dist = toTarget.Magnitude
+                local dir = dist > 0.01 and toTarget.Unit or Vector3.new(0, 0, -1)
 
-                if now - lastAlignTime >= 0.05 then
-                    lastAlignTime = now
-                    local targetCF = CFrame.new(predictedPos) * CFrame.Angles(0, now * 18, 0)
-                    moveVehicleToPosition(carModel, strikePart, targetCF)
-                end
+                local ramCF = CFrame.lookAt(predictedPos - (dir * 1.5), predictedPos + (dir * 4))
+                moveVehicleToPosition(carModel, strikePart, ramCF)
 
-                local bav = strikePart:FindFirstChild("FavenSpinForce")
-                if not bav then
-                    bav = Instance.new("BodyAngularVelocity")
-                    bav.Name = "FavenSpinForce"
-                    bav.MaxTorque = Vector3.new(1e7, 1e7, 1e7)
-                    bav.P = 1e5
-                    bav.Parent = strikePart
-                end
-
-                bav.AngularVelocity = Vector3.new(1200, 3500, 1200)
-                strikePart.AssemblyAngularVelocity = Vector3.new(1200, 3500, 1200)
-                strikePart.AssemblyLinearVelocity = Vector3.new(0, 320, 0)
+                local launchSpeed = dist < 12 and 420 or 260
+                strikePart.AssemblyLinearVelocity = (dir * launchSpeed) + Vector3.new(0, 190, 0)
+                strikePart.AssemblyAngularVelocity = Vector3.new(0, 45, 0)
             end)
         end)
     end
@@ -3186,11 +3201,46 @@ do
         favenAI:PrintDiagnostics()
     end)
 
+    weaponModsChan:Seperator()
+
+    local noCollideToolsEnabled = false
+
+    weaponModsChan:Toggle("NoCollide Tools", false, function(stateVal)
+        noCollideToolsEnabled = stateVal
+    end)
+
+    local function applyToolNoCollide(tool)
+        if not tool or not tool:IsA("Tool") then return end
+        for _, obj in ipairs(tool:GetDescendants()) do
+            if obj:IsA("BasePart") and obj.CanCollide then
+                obj.CanCollide = false
+            end
+        end
+    end
+
     RunService.Heartbeat:Connect(function()
         if state.autoFastFireEnabled and LocalPlayer.Character then
             for _, tbl in ipairs(state.cachedWeaponTables) do
                 if type(tbl) == "table" then
                     patchWeaponTable(tbl, false, true, false)
+                end
+            end
+        end
+
+        if not noCollideToolsEnabled then return end
+        local char = LocalPlayer.Character
+        if char then
+            for _, item in ipairs(char:GetChildren()) do
+                if item:IsA("Tool") then
+                    applyToolNoCollide(item)
+                end
+            end
+        end
+        local bp = LocalPlayer:FindFirstChild("Backpack")
+        if bp then
+            for _, item in ipairs(bp:GetChildren()) do
+                if item:IsA("Tool") then
+                    applyToolNoCollide(item)
                 end
             end
         end
