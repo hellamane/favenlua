@@ -1,0 +1,1900 @@
+local FavenLib = {}
+
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+local Mouse = LocalPlayer:GetMouse()
+
+-- Color Palette (Dark Grey & Black Abstract)
+local Theme = {
+	MainBg = Color3.fromRGB(24, 25, 28),
+	SidebarBg = Color3.fromRGB(20, 21, 24),
+	PanelBg = Color3.fromRGB(30, 32, 36),
+	ControlBg = Color3.fromRGB(36, 38, 43),
+	ControlHover = Color3.fromRGB(44, 47, 53),
+	InputBg = Color3.fromRGB(22, 23, 26),
+	Stroke = Color3.fromRGB(52, 55, 62),
+	Accent = Color3.fromRGB(220, 224, 230),
+	AccentMuted = Color3.fromRGB(130, 135, 145),
+	TextPrimary = Color3.fromRGB(240, 242, 245),
+	TextSecondary = Color3.fromRGB(150, 155, 165),
+	AbstractLine = Color3.fromRGB(10, 10, 12),
+	Success = Color3.fromRGB(85, 195, 130),
+	Danger = Color3.fromRGB(220, 75, 75)
+}
+
+-- User Info Persistence
+local userinfo = {}
+pcall(function()
+	if isfile and isfile("favenlib_info.json") then
+		userinfo = HttpService:JSONDecode(readfile("favenlib_info.json"))
+	end
+end)
+
+local pfp = userinfo["pfp"] or ("https://www.roblox.com/headshot-thumbnail/image?userId=" .. LocalPlayer.UserId .. "&width=420&height=420&format=png")
+local user = userinfo["user"] or LocalPlayer.Name
+local tag = userinfo["tag"] or tostring(math.random(1000, 9999))
+
+local function SaveInfo()
+	pcall(function()
+		if writefile then
+			userinfo["pfp"] = pfp
+			userinfo["user"] = user
+			userinfo["tag"] = tag
+			writefile("favenlib_info.json", HttpService:JSONEncode(userinfo))
+		end
+	end)
+end
+
+-- Procedural Black Abstract Line Generator
+local function ApplyAbstractLines(parentFrame, lineCount, seedOffset)
+	local PatternHolder = Instance.new("Frame")
+	PatternHolder.Name = "AbstractLines"
+	PatternHolder.Parent = parentFrame
+	PatternHolder.BackgroundTransparency = 1
+	PatternHolder.Size = UDim2.new(1, 0, 1, 0)
+	PatternHolder.ClipsDescendants = true
+	PatternHolder.ZIndex = 0
+
+	local rng = Random.new(1337 + (seedOffset or 0))
+	for i = 1, (lineCount or 14) do
+		local Line = Instance.new("Frame")
+		Line.Name = "AbstractLine_" .. i
+		Line.Parent = PatternHolder
+		Line.AnchorPoint = Vector2.new(0.5, 0.5)
+		Line.BackgroundColor3 = Theme.AbstractLine
+		Line.BackgroundTransparency = rng:NextNumber(0.25, 0.65)
+		Line.BorderSizePixel = 0
+		Line.ZIndex = 0
+
+		local thickness = rng:NextInteger(1, 3)
+		local length = rng:NextNumber(1.1, 1.8)
+		Line.Size = UDim2.new(length, 0, 0, thickness)
+		Line.Position = UDim2.new(rng:NextNumber(0.05, 0.95), 0, rng:NextNumber(0.05, 0.95), 0)
+		Line.Rotation = rng:NextNumber(-65, 65)
+	end
+
+	-- Subtle Geometric Accent Polygon/Ring Outline
+	local Ring = Instance.new("Frame")
+	Ring.Name = "AbstractRing"
+	Ring.Parent = PatternHolder
+	Ring.AnchorPoint = Vector2.new(0.5, 0.5)
+	Ring.BackgroundTransparency = 1
+	Ring.Position = UDim2.new(0.82, 0, 0.78, 0)
+	Ring.Size = UDim2.new(0, 220, 0, 220)
+	Ring.ZIndex = 0
+
+	local RingCorner = Instance.new("UICorner")
+	RingCorner.CornerRadius = UDim.new(1, 0)
+	RingCorner.Parent = Ring
+
+	local RingStroke = Instance.new("UIStroke")
+	RingStroke.Color = Theme.AbstractLine
+	RingStroke.Thickness = 2
+	RingStroke.Transparency = 0.45
+	RingStroke.Parent = Ring
+
+	return PatternHolder
+end
+
+-- Safe Dragging (Topbar only)
+local function MakeDraggable(topbarObject, targetObject)
+	local dragging = false
+	local dragInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	topbarObject.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = targetObject.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	topbarObject.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			targetObject.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+-- Clean up old instance if re-executed
+local GuiParent = (gethui and gethui()) or CoreGui
+if GuiParent:FindFirstChild("faven.lua") then
+	GuiParent:FindFirstChild("faven.lua"):Destroy()
+end
+
+local FavenGui = Instance.new("ScreenGui")
+FavenGui.Name = "faven.lua"
+FavenGui.Parent = GuiParent
+FavenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+FavenGui.ResetOnSpawn = false
+
+function FavenLib:Window(titleText)
+	local currentServerToggled = ""
+	local minimized = false
+	local firstServer = false
+	local settingsOpened = false
+
+	local MainFrame = Instance.new("Frame")
+	local MainCorner = Instance.new("UICorner")
+	local MainStroke = Instance.new("UIStroke")
+	local TopFrame = Instance.new("Frame")
+	local TopDivider = Instance.new("Frame")
+	local Title = Instance.new("TextLabel")
+	local CloseBtn = Instance.new("TextButton")
+	local CloseIcon = Instance.new("ImageLabel")
+	local MinimizeBtn = Instance.new("TextButton")
+	local MinimizeIcon = Instance.new("ImageLabel")
+	local TopFrameHolder = Instance.new("Frame")
+	local ServersHolder = Instance.new("Folder")
+	local ServersHoldFrame = Instance.new("Frame")
+	local ServersHold = Instance.new("ScrollingFrame")
+	local ServersHoldLayout = Instance.new("UIListLayout")
+	local ServersHoldPadding = Instance.new("UIPadding")
+
+	MainFrame.Name = "MainFrame"
+	MainFrame.Parent = FavenGui
+	MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+	MainFrame.BackgroundColor3 = Theme.MainBg
+	MainFrame.BorderSizePixel = 0
+	MainFrame.ClipsDescendants = true
+	MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+	MainFrame.Size = UDim2.new(0, 685, 0, 405)
+
+	MainCorner.CornerRadius = UDim.new(0, 8)
+	MainCorner.Parent = MainFrame
+
+	MainStroke.Color = Theme.Stroke
+	MainStroke.Thickness = 1
+	MainStroke.Parent = MainFrame
+
+	-- Abstract Black Lines on Main Background
+	ApplyAbstractLines(MainFrame, 18, 10)
+
+	TopFrame.Name = "TopFrame"
+	TopFrame.Parent = MainFrame
+	TopFrame.BackgroundColor3 = Theme.SidebarBg
+	TopFrame.BackgroundTransparency = 0.2
+	TopFrame.BorderSizePixel = 0
+	TopFrame.Size = UDim2.new(1, 0, 0, 26)
+	TopFrame.ZIndex = 2
+
+	TopDivider.Name = "TopDivider"
+	TopDivider.Parent = TopFrame
+	TopDivider.BackgroundColor3 = Theme.AbstractLine
+	TopDivider.BorderSizePixel = 0
+	TopDivider.Position = UDim2.new(0, 0, 1, -1)
+	TopDivider.Size = UDim2.new(1, 0, 0, 1)
+	TopDivider.ZIndex = 3
+
+	TopFrameHolder.Name = "TopFrameHolder"
+	TopFrameHolder.Parent = MainFrame
+	TopFrameHolder.BackgroundTransparency = 1
+	TopFrameHolder.Position = UDim2.new(0, 0, 0, 26)
+	TopFrameHolder.Size = UDim2.new(1, 0, 1, -26)
+	TopFrameHolder.ZIndex = 2
+
+	Title.Name = "Title"
+	Title.Parent = TopFrame
+	Title.BackgroundTransparency = 1
+	Title.Position = UDim2.new(0, 12, 0, 0)
+	Title.Size = UDim2.new(0, 250, 1, 0)
+	Title.Font = Enum.Font.GothamBold
+	Title.Text = titleText or "faven.lua"
+	Title.TextColor3 = Theme.TextPrimary
+	Title.TextSize = 13
+	Title.TextXAlignment = Enum.TextXAlignment.Left
+	Title.ZIndex = 3
+
+	CloseBtn.Name = "CloseBtn"
+	CloseBtn.Parent = TopFrame
+	CloseBtn.BackgroundColor3 = Theme.SidebarBg
+	CloseBtn.BackgroundTransparency = 1
+	CloseBtn.Position = UDim2.new(1, -28, 0, 0)
+	CloseBtn.Size = UDim2.new(0, 28, 0, 25)
+	CloseBtn.Text = ""
+	CloseBtn.AutoButtonColor = false
+	CloseBtn.ZIndex = 3
+
+	CloseIcon.Name = "CloseIcon"
+	CloseIcon.Parent = CloseBtn
+	CloseIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+	CloseIcon.BackgroundTransparency = 1
+	CloseIcon.Position = UDim2.new(0.5, 0, 0.5, 0)
+	CloseIcon.Size = UDim2.new(0, 15, 0, 15)
+	CloseIcon.Image = "http://www.roblox.com/asset/?id=6035047409"
+	CloseIcon.ImageColor3 = Theme.TextSecondary
+	CloseIcon.ZIndex = 3
+
+	MinimizeBtn.Name = "MinimizeBtn"
+	MinimizeBtn.Parent = TopFrame
+	MinimizeBtn.BackgroundColor3 = Theme.SidebarBg
+	MinimizeBtn.BackgroundTransparency = 1
+	MinimizeBtn.Position = UDim2.new(1, -56, 0, 0)
+	MinimizeBtn.Size = UDim2.new(0, 28, 0, 25)
+	MinimizeBtn.Text = ""
+	MinimizeBtn.AutoButtonColor = false
+	MinimizeBtn.ZIndex = 3
+
+	MinimizeIcon.Name = "MinimizeIcon"
+	MinimizeIcon.Parent = MinimizeBtn
+	MinimizeIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+	MinimizeIcon.BackgroundTransparency = 1
+	MinimizeIcon.Position = UDim2.new(0.5, 0, 0.5, 0)
+	MinimizeIcon.Size = UDim2.new(0, 15, 0, 15)
+	MinimizeIcon.Image = "http://www.roblox.com/asset/?id=6035067836"
+	MinimizeIcon.ImageColor3 = Theme.TextSecondary
+	MinimizeIcon.ZIndex = 3
+
+	CloseBtn.MouseEnter:Connect(function()
+		CloseBtn.BackgroundTransparency = 0
+		CloseBtn.BackgroundColor3 = Theme.Danger
+		CloseIcon.ImageColor3 = Color3.new(1, 1, 1)
+	end)
+	CloseBtn.MouseLeave:Connect(function()
+		CloseBtn.BackgroundTransparency = 1
+		CloseIcon.ImageColor3 = Theme.TextSecondary
+	end)
+	CloseBtn.MouseButton1Click:Connect(function()
+		TweenService:Create(MainFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = UDim2.new(0, 0, 0, 0)}):Play()
+		task.wait(0.25)
+		FavenGui:Destroy()
+	end)
+
+	MinimizeBtn.MouseEnter:Connect(function()
+		MinimizeBtn.BackgroundTransparency = 0
+		MinimizeBtn.BackgroundColor3 = Theme.ControlBg
+		MinimizeIcon.ImageColor3 = Theme.TextPrimary
+	end)
+	MinimizeBtn.MouseLeave:Connect(function()
+		MinimizeBtn.BackgroundTransparency = 1
+		MinimizeIcon.ImageColor3 = Theme.TextSecondary
+	end)
+	MinimizeBtn.MouseButton1Click:Connect(function()
+		minimized = not minimized
+		local targetSize = minimized and UDim2.new(0, 685, 0, 26) or UDim2.new(0, 685, 0, 405)
+		TweenService:Create(MainFrame, TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = targetSize}):Play()
+	end)
+
+	ServersHolder.Name = "ServersHolder"
+	ServersHolder.Parent = TopFrameHolder
+
+	-- Left Server Rail
+	ServersHoldFrame.Name = "ServersHoldFrame"
+	ServersHoldFrame.Parent = TopFrameHolder
+	ServersHoldFrame.BackgroundColor3 = Theme.SidebarBg
+	ServersHoldFrame.BackgroundTransparency = 0.25
+	ServersHoldFrame.BorderSizePixel = 0
+	ServersHoldFrame.Size = UDim2.new(0, 70, 1, 0)
+	ServersHoldFrame.ZIndex = 2
+
+	ServersHold.Name = "ServersHold"
+	ServersHold.Parent = ServersHoldFrame
+	ServersHold.Active = true
+	ServersHold.BackgroundTransparency = 1
+	ServersHold.BorderSizePixel = 0
+	ServersHold.Position = UDim2.new(0, 0, 0, 10)
+	ServersHold.Size = UDim2.new(1, 0, 1, -16)
+	ServersHold.ScrollBarThickness = 0
+	ServersHold.CanvasSize = UDim2.new(0, 0, 0, 0)
+	ServersHold.ZIndex = 2
+
+	ServersHoldLayout.Parent = ServersHold
+	ServersHoldLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	ServersHoldLayout.Padding = UDim.new(0, 8)
+
+	ServersHoldPadding.Parent = ServersHold
+	ServersHoldPadding.PaddingLeft = UDim.new(0, 12)
+
+	-- Bottom-Left Userpad
+	local Userpad = Instance.new("Frame")
+	local UserpadStroke = Instance.new("UIStroke")
+	local UserIcon = Instance.new("Frame")
+	local UserIconCorner = Instance.new("UICorner")
+	local UserImage = Instance.new("ImageLabel")
+	local UserImageCorner = Instance.new("UICorner")
+	local UserName = Instance.new("TextLabel")
+	local UserTag = Instance.new("TextLabel")
+	local SettingsOpenBtn = Instance.new("TextButton")
+	local SettingsOpenBtnIco = Instance.new("ImageLabel")
+
+	Userpad.Name = "Userpad"
+	Userpad.Parent = TopFrameHolder
+	Userpad.BackgroundColor3 = Theme.SidebarBg
+	Userpad.BorderSizePixel = 0
+	Userpad.Position = UDim2.new(0, 70, 1, -46)
+	Userpad.Size = UDim2.new(0, 180, 0, 46)
+	Userpad.ZIndex = 4
+
+	UserpadStroke.Color = Theme.AbstractLine
+	UserpadStroke.Thickness = 1
+	UserpadStroke.Parent = Userpad
+
+	UserIcon.Name = "UserIcon"
+	UserIcon.Parent = Userpad
+	UserIcon.BackgroundColor3 = Theme.ControlBg
+	UserIcon.Position = UDim2.new(0, 8, 0.5, -16)
+	UserIcon.Size = UDim2.new(0, 32, 0, 32)
+	UserIcon.ZIndex = 5
+
+	UserIconCorner.CornerRadius = UDim.new(1, 0)
+	UserIconCorner.Parent = UserIcon
+
+	UserImage.Name = "UserImage"
+	UserImage.Parent = UserIcon
+	UserImage.BackgroundTransparency = 1
+	UserImage.Size = UDim2.new(1, 0, 1, 0)
+	UserImage.Image = pfp
+	UserImage.ZIndex = 5
+
+	UserImageCorner.CornerRadius = UDim.new(1, 0)
+	UserImageCorner.Parent = UserImage
+
+	UserName.Name = "UserName"
+	UserName.Parent = Userpad
+	UserName.BackgroundTransparency = 1
+	UserName.Position = UDim2.new(0, 46, 0, 7)
+	UserName.Size = UDim2.new(0, 98, 0, 16)
+	UserName.Font = Enum.Font.GothamSemibold
+	UserName.Text = user
+	UserName.TextColor3 = Theme.TextPrimary
+	UserName.TextSize = 13
+	UserName.TextXAlignment = Enum.TextXAlignment.Left
+	UserName.ClipsDescendants = true
+	UserName.ZIndex = 5
+
+	UserTag.Name = "UserTag"
+	UserTag.Parent = Userpad
+	UserTag.BackgroundTransparency = 1
+	UserTag.Position = UDim2.new(0, 46, 0, 22)
+	UserTag.Size = UDim2.new(0, 95, 0, 15)
+	UserTag.Font = Enum.Font.Gotham
+	UserTag.Text = "#" .. tag
+	UserTag.TextColor3 = Theme.TextSecondary
+	UserTag.TextSize = 12
+	UserTag.TextXAlignment = Enum.TextXAlignment.Left
+	UserTag.ZIndex = 5
+
+	SettingsOpenBtn.Name = "SettingsOpenBtn"
+	SettingsOpenBtn.Parent = Userpad
+	SettingsOpenBtn.BackgroundTransparency = 1
+	SettingsOpenBtn.Position = UDim2.new(1, -28, 0.5, -10)
+	SettingsOpenBtn.Size = UDim2.new(0, 20, 0, 20)
+	SettingsOpenBtn.Text = ""
+	SettingsOpenBtn.ZIndex = 5
+
+	SettingsOpenBtnIco.Parent = SettingsOpenBtn
+	SettingsOpenBtnIco.BackgroundTransparency = 1
+	SettingsOpenBtnIco.Size = UDim2.new(1, 0, 1, 0)
+	SettingsOpenBtnIco.Image = "http://www.roblox.com/asset/?id=6031280882"
+	SettingsOpenBtnIco.ImageColor3 = Theme.TextSecondary
+	SettingsOpenBtnIco.ZIndex = 5
+
+	-- Settings Overlay
+	local SettingsFrame = Instance.new("Frame")
+	local Settings = Instance.new("Frame")
+	local SettingsHolder = Instance.new("Frame")
+	local CloseSettingsBtn = Instance.new("TextButton")
+	local CloseSettingsBtnCorner = Instance.new("UICorner")
+	local CloseSettingsBtnStroke = Instance.new("UIStroke")
+	local CloseSettingsBtnIcon = Instance.new("ImageLabel")
+	local EscHint = Instance.new("TextLabel")
+	local LeftFrame = Instance.new("Frame")
+	local SettingsTitle = Instance.new("TextLabel")
+	local MyAccountBtn = Instance.new("TextButton")
+	local MyAccountBtnCorner = Instance.new("UICorner")
+	local MyAccountBtnTitle = Instance.new("TextLabel")
+	local HubInfo = Instance.new("TextLabel")
+	local CurrentSettingOpen = Instance.new("TextLabel")
+	local UserPanel = Instance.new("Frame")
+	local UserPanelCorner = Instance.new("UICorner")
+	local UserPanelStroke = Instance.new("UIStroke")
+	local UserPanelUserIcon = Instance.new("TextButton")
+	local UserPanelUserIconCorner = Instance.new("UICorner")
+	local UserPanelUserImage = Instance.new("ImageLabel")
+	local UserPanelUserImageCorner = Instance.new("UICorner")
+	local UserPanelUser = Instance.new("TextLabel")
+	local UserPanelTag = Instance.new("TextLabel")
+	local UserSettingsPad = Instance.new("Frame")
+	local UserSettingsPadCorner = Instance.new("UICorner")
+	local UsernameLabel = Instance.new("TextLabel")
+	local UsernameValue = Instance.new("TextLabel")
+	local EditBtn = Instance.new("TextButton")
+	local EditBtnCorner = Instance.new("UICorner")
+
+	SettingsFrame.Name = "SettingsFrame"
+	SettingsFrame.Parent = MainFrame
+	SettingsFrame.BackgroundTransparency = 1
+	SettingsFrame.Position = UDim2.new(0, 0, 0, 26)
+	SettingsFrame.Size = UDim2.new(1, 0, 1, -26)
+	SettingsFrame.Visible = false
+	SettingsFrame.ZIndex = 10
+
+	Settings.Name = "Settings"
+	Settings.Parent = SettingsFrame
+	Settings.BackgroundColor3 = Theme.MainBg
+	Settings.BorderSizePixel = 0
+	Settings.Size = UDim2.new(1, 0, 1, 0)
+	Settings.ZIndex = 10
+
+	ApplyAbstractLines(Settings, 14, 99)
+
+	SettingsHolder.Name = "SettingsHolder"
+	SettingsHolder.Parent = Settings
+	SettingsHolder.AnchorPoint = Vector2.new(0.5, 0.5)
+	SettingsHolder.BackgroundTransparency = 1
+	SettingsHolder.Position = UDim2.new(0.5, 0, 0.5, 0)
+	SettingsHolder.Size = UDim2.new(1, 0, 1, 0)
+	SettingsHolder.ZIndex = 11
+
+	LeftFrame.Name = "LeftFrame"
+	LeftFrame.Parent = SettingsHolder
+	LeftFrame.BackgroundColor3 = Theme.SidebarBg
+	LeftFrame.BackgroundTransparency = 0.15
+	LeftFrame.BorderSizePixel = 0
+	LeftFrame.Size = UDim2.new(0, 210, 1, 0)
+	LeftFrame.ZIndex = 11
+
+	SettingsTitle.Parent = LeftFrame
+	SettingsTitle.BackgroundTransparency = 1
+	SettingsTitle.Position = UDim2.new(0, 24, 0, 20)
+	SettingsTitle.Size = UDim2.new(0, 160, 0, 18)
+	SettingsTitle.Font = Enum.Font.GothamBlack
+	SettingsTitle.Text = "FAVEN SETTINGS"
+	SettingsTitle.TextColor3 = Theme.TextSecondary
+	SettingsTitle.TextSize = 11
+	SettingsTitle.TextXAlignment = Enum.TextXAlignment.Left
+	SettingsTitle.ZIndex = 12
+
+	MyAccountBtn.Parent = LeftFrame
+	MyAccountBtn.BackgroundColor3 = Theme.ControlBg
+	MyAccountBtn.Position = UDim2.new(0, 18, 0, 44)
+	MyAccountBtn.Size = UDim2.new(0, 174, 0, 32)
+	MyAccountBtn.Text = ""
+	MyAccountBtn.AutoButtonColor = false
+	MyAccountBtn.ZIndex = 12
+
+	MyAccountBtnCorner.CornerRadius = UDim.new(0, 5)
+	MyAccountBtnCorner.Parent = MyAccountBtn
+
+	MyAccountBtnTitle.Parent = MyAccountBtn
+	MyAccountBtnTitle.BackgroundTransparency = 1
+	MyAccountBtnTitle.Position = UDim2.new(0, 12, 0, 0)
+	MyAccountBtnTitle.Size = UDim2.new(1, -12, 1, 0)
+	MyAccountBtnTitle.Font = Enum.Font.GothamSemibold
+	MyAccountBtnTitle.Text = "Profile & Identity"
+	MyAccountBtnTitle.TextColor3 = Theme.TextPrimary
+	MyAccountBtnTitle.TextSize = 13
+	MyAccountBtnTitle.TextXAlignment = Enum.TextXAlignment.Left
+	MyAccountBtnTitle.ZIndex = 13
+
+	HubInfo.Parent = LeftFrame
+	HubInfo.BackgroundTransparency = 1
+	HubInfo.Position = UDim2.new(0, 24, 1, -55)
+	HubInfo.Size = UDim2.new(0, 165, 0, 40)
+	HubInfo.Font = Enum.Font.Gotham
+	HubInfo.Text = "FavenLib v2.0\nfaven.lua // Roblox Luau"
+	HubInfo.TextColor3 = Theme.TextSecondary
+	HubInfo.TextSize = 12
+	HubInfo.TextXAlignment = Enum.TextXAlignment.Left
+	HubInfo.ZIndex = 12
+
+	CurrentSettingOpen.Parent = SettingsHolder
+	CurrentSettingOpen.BackgroundTransparency = 1
+	CurrentSettingOpen.Position = UDim2.new(0, 235, 0, 20)
+	CurrentSettingOpen.Size = UDim2.new(0, 200, 0, 20)
+	CurrentSettingOpen.Font = Enum.Font.GothamBold
+	CurrentSettingOpen.Text = "PROFILE & IDENTITY"
+	CurrentSettingOpen.TextColor3 = Theme.TextPrimary
+	CurrentSettingOpen.TextSize = 14
+	CurrentSettingOpen.TextXAlignment = Enum.TextXAlignment.Left
+	CurrentSettingOpen.ZIndex = 12
+
+	CloseSettingsBtn.Parent = SettingsHolder
+	CloseSettingsBtn.BackgroundColor3 = Theme.PanelBg
+	CloseSettingsBtn.Position = UDim2.new(1, -52, 0, 18)
+	CloseSettingsBtn.Size = UDim2.new(0, 32, 0, 32)
+	CloseSettingsBtn.Text = ""
+	CloseSettingsBtn.AutoButtonColor = false
+	CloseSettingsBtn.ZIndex = 12
+
+	CloseSettingsBtnCorner.CornerRadius = UDim.new(1, 0)
+	CloseSettingsBtnCorner.Parent = CloseSettingsBtn
+
+	CloseSettingsBtnStroke.Color = Theme.Stroke
+	CloseSettingsBtnStroke.Thickness = 1
+	CloseSettingsBtnStroke.Parent = CloseSettingsBtn
+
+	CloseSettingsBtnIcon.Parent = CloseSettingsBtn
+	CloseSettingsBtnIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+	CloseSettingsBtnIcon.BackgroundTransparency = 1
+	CloseSettingsBtnIcon.Position = UDim2.new(0.5, 0, 0.5, 0)
+	CloseSettingsBtnIcon.Size = UDim2.new(0, 16, 0, 16)
+	CloseSettingsBtnIcon.Image = "http://www.roblox.com/asset/?id=6035047409"
+	CloseSettingsBtnIcon.ImageColor3 = Theme.TextPrimary
+	CloseSettingsBtnIcon.ZIndex = 13
+
+	EscHint.Parent = CloseSettingsBtn
+	EscHint.BackgroundTransparency = 1
+	EscHint.Position = UDim2.new(0, -6, 1, 2)
+	EscHint.Size = UDim2.new(0, 44, 0, 14)
+	EscHint.Font = Enum.Font.GothamSemibold
+	EscHint.Text = "RCTRL"
+	EscHint.TextColor3 = Theme.TextSecondary
+	EscHint.TextSize = 10
+	EscHint.ZIndex = 12
+
+	UserPanel.Parent = SettingsHolder
+	UserPanel.BackgroundColor3 = Theme.PanelBg
+	UserPanel.Position = UDim2.new(0, 235, 0, 52)
+	UserPanel.Size = UDim2.new(0, 380, 0, 165)
+	UserPanel.ZIndex = 12
+
+	UserPanelCorner.CornerRadius = UDim.new(0, 6)
+	UserPanelCorner.Parent = UserPanel
+
+	UserPanelStroke.Color = Theme.Stroke
+	UserPanelStroke.Thickness = 1
+	UserPanelStroke.Parent = UserPanel
+
+	UserPanelUserIcon.Parent = UserPanel
+	UserPanelUserIcon.BackgroundColor3 = Theme.ControlBg
+	UserPanelUserIcon.Position = UDim2.new(0, 16, 0, 16)
+	UserPanelUserIcon.Size = UDim2.new(0, 64, 0, 64)
+	UserPanelUserIcon.Text = ""
+	UserPanelUserIcon.AutoButtonColor = false
+	UserPanelUserIcon.ZIndex = 13
+
+	UserPanelUserIconCorner.CornerRadius = UDim.new(1, 0)
+	UserPanelUserIconCorner.Parent = UserPanelUserIcon
+
+	UserPanelUserImage.Parent = UserPanelUserIcon
+	UserPanelUserImage.BackgroundTransparency = 1
+	UserPanelUserImage.Size = UDim2.new(1, 0, 1, 0)
+	UserPanelUserImage.Image = pfp
+	UserPanelUserImage.ZIndex = 14
+
+	UserPanelUserImageCorner.CornerRadius = UDim.new(1, 0)
+	UserPanelUserImageCorner.Parent = UserPanelUserImage
+
+	UserPanelUser.Parent = UserPanel
+	UserPanelUser.BackgroundTransparency = 1
+	UserPanelUser.Position = UDim2.new(0, 92, 0, 26)
+	UserPanelUser.Size = UDim2.new(0, 260, 0, 22)
+	UserPanelUser.Font = Enum.Font.GothamBold
+	UserPanelUser.Text = user
+	UserPanelUser.TextColor3 = Theme.TextPrimary
+	UserPanelUser.TextSize = 17
+	UserPanelUser.TextXAlignment = Enum.TextXAlignment.Left
+	UserPanelUser.ZIndex = 13
+
+	UserPanelTag.Parent = UserPanel
+	UserPanelTag.BackgroundTransparency = 1
+	UserPanelTag.Position = UDim2.new(0, 92, 0, 48)
+	UserPanelTag.Size = UDim2.new(0, 120, 0, 18)
+	UserPanelTag.Font = Enum.Font.Gotham
+	UserPanelTag.Text = "#" .. tag
+	UserPanelTag.TextColor3 = Theme.TextSecondary
+	UserPanelTag.TextSize = 14
+	UserPanelTag.TextXAlignment = Enum.TextXAlignment.Left
+	UserPanelTag.ZIndex = 13
+
+	UserSettingsPad.Parent = UserPanel
+	UserSettingsPad.BackgroundColor3 = Theme.ControlBg
+	UserSettingsPad.Position = UDim2.new(0, 14, 0, 94)
+	UserSettingsPad.Size = UDim2.new(1, -28, 0, 56)
+	UserSettingsPad.ZIndex = 13
+
+	UserSettingsPadCorner.CornerRadius = UDim.new(0, 5)
+	UserSettingsPadCorner.Parent = UserSettingsPad
+
+	UsernameLabel.Parent = UserSettingsPad
+	UsernameLabel.BackgroundTransparency = 1
+	UsernameLabel.Position = UDim2.new(0, 12, 0, 8)
+	UsernameLabel.Size = UDim2.new(0, 150, 0, 14)
+	UsernameLabel.Font = Enum.Font.GothamBold
+	UsernameLabel.Text = "DISPLAY ALIAS"
+	UsernameLabel.TextColor3 = Theme.TextSecondary
+	UsernameLabel.TextSize = 10
+	UsernameLabel.TextXAlignment = Enum.TextXAlignment.Left
+	UsernameLabel.ZIndex = 14
+
+	UsernameValue.Parent = UserSettingsPad
+	UsernameValue.BackgroundTransparency = 1
+	UsernameValue.Position = UDim2.new(0, 12, 0, 25)
+	UsernameValue.Size = UDim2.new(0, 230, 0, 20)
+	UsernameValue.Font = Enum.Font.GothamSemibold
+	UsernameValue.Text = user .. " #" .. tag
+	UsernameValue.TextColor3 = Theme.TextPrimary
+	UsernameValue.TextSize = 13
+	UsernameValue.TextXAlignment = Enum.TextXAlignment.Left
+	UsernameValue.ZIndex = 14
+
+	EditBtn.Parent = UserSettingsPad
+	EditBtn.BackgroundColor3 = Theme.Accent
+	EditBtn.Position = UDim2.new(1, -72, 0.5, -14)
+	EditBtn.Size = UDim2.new(0, 60, 0, 28)
+	EditBtn.Font = Enum.Font.GothamBold
+	EditBtn.Text = "Reset"
+	EditBtn.TextColor3 = Theme.MainBg
+	EditBtn.TextSize = 12
+	EditBtn.AutoButtonColor = false
+	EditBtn.ZIndex = 14
+
+	EditBtnCorner.CornerRadius = UDim.new(0, 4)
+	EditBtnCorner.Parent = EditBtn
+
+	EditBtn.MouseButton1Click:Connect(function()
+		user = LocalPlayer.Name
+		tag = tostring(math.random(1000, 9999))
+		pfp = "https://www.roblox.com/headshot-thumbnail/image?userId=" .. LocalPlayer.UserId .. "&width=420&height=420&format=png"
+		UserName.Text = user
+		UserTag.Text = "#" .. tag
+		UserImage.Image = pfp
+		UserPanelUser.Text = user
+		UserPanelTag.Text = "#" .. tag
+		UserPanelUserImage.Image = pfp
+		UsernameValue.Text = user .. " #" .. tag
+		SaveInfo()
+	end)
+
+	local function CloseSettings()
+		settingsOpened = false
+		SettingsFrame.Visible = false
+		TopFrameHolder.Visible = true
+	end
+
+	SettingsOpenBtn.MouseButton1Click:Connect(function()
+		settingsOpened = true
+		TopFrameHolder.Visible = false
+		SettingsFrame.Visible = true
+	end)
+
+	CloseSettingsBtn.MouseButton1Click:Connect(CloseSettings)
+	UserInputService.InputBegan:Connect(function(io, gp)
+		if not gp and io.KeyCode == Enum.KeyCode.RightControl and settingsOpened then
+			CloseSettings()
+		end
+	end)
+
+	-- Notification Modal
+	function FavenLib:Notification(titleText, descText, btnText)
+		local Overlay = Instance.new("TextButton")
+		local Modal = Instance.new("Frame")
+		local ModalCorner = Instance.new("UICorner")
+		local ModalStroke = Instance.new("UIStroke")
+		local ModalTitle = Instance.new("TextLabel")
+		local ModalDesc = Instance.new("TextLabel")
+		local OkBtn = Instance.new("TextButton")
+		local OkCorner = Instance.new("UICorner")
+
+		Overlay.Name = "NotificationOverlay"
+		Overlay.Parent = MainFrame
+		Overlay.BackgroundColor3 = Color3.fromRGB(8, 8, 10)
+		Overlay.BackgroundTransparency = 0.35
+		Overlay.BorderSizePixel = 0
+		Overlay.Position = UDim2.new(0, 0, 0, 26)
+		Overlay.Size = UDim2.new(1, 0, 1, -26)
+		Overlay.Text = ""
+		Overlay.AutoButtonColor = false
+		Overlay.ZIndex = 20
+
+		Modal.Parent = Overlay
+		Modal.AnchorPoint = Vector2.new(0.5, 0.5)
+		Modal.BackgroundColor3 = Theme.PanelBg
+		Modal.Position = UDim2.new(0.5, 0, 0.5, 0)
+		Modal.Size = UDim2.new(0, 340, 0, 175)
+		Modal.ClipsDescendants = true
+		Modal.ZIndex = 21
+
+		ApplyAbstractLines(Modal, 8, 55)
+
+		ModalCorner.CornerRadius = UDim.new(0, 6)
+		ModalCorner.Parent = Modal
+
+		ModalStroke.Color = Theme.Stroke
+		ModalStroke.Thickness = 1
+		ModalStroke.Parent = Modal
+
+		ModalTitle.Parent = Modal
+		ModalTitle.BackgroundTransparency = 1
+		ModalTitle.Position = UDim2.new(0, 16, 0, 14)
+		ModalTitle.Size = UDim2.new(1, -32, 0, 26)
+		ModalTitle.Font = Enum.Font.GothamBold
+		ModalTitle.Text = titleText
+		ModalTitle.TextColor3 = Theme.TextPrimary
+		ModalTitle.TextSize = 18
+		ModalTitle.ZIndex = 22
+
+		ModalDesc.Parent = Modal
+		ModalDesc.BackgroundTransparency = 1
+		ModalDesc.Position = UDim2.new(0, 20, 0, 48)
+		ModalDesc.Size = UDim2.new(1, -40, 0, 68)
+		ModalDesc.Font = Enum.Font.Gotham
+		ModalDesc.Text = descText
+		ModalDesc.TextColor3 = Theme.TextSecondary
+		ModalDesc.TextSize = 13
+		ModalDesc.TextWrapped = true
+		ModalDesc.ZIndex = 22
+
+		OkBtn.Parent = Modal
+		OkBtn.BackgroundColor3 = Theme.Accent
+		OkBtn.Position = UDim2.new(0, 16, 1, -42)
+		OkBtn.Size = UDim2.new(1, -32, 0, 28)
+		OkBtn.Font = Enum.Font.GothamBold
+		OkBtn.Text = btnText or "OK"
+		OkBtn.TextColor3 = Theme.MainBg
+		OkBtn.TextSize = 13
+		OkBtn.AutoButtonColor = false
+		OkBtn.ZIndex = 22
+
+		OkCorner.CornerRadius = UDim.new(0, 4)
+		OkCorner.Parent = OkBtn
+
+		OkBtn.MouseButton1Click:Connect(function()
+			Overlay:Destroy()
+		end)
+	end
+
+	MakeDraggable(TopFrame, MainFrame)
+
+	local ServerHold = {}
+	function ServerHold:Server(serverName, img)
+		local firstChannel = false
+		local currentChannelToggled = ""
+
+		local Server = Instance.new("TextButton")
+		local ServerBtnCorner = Instance.new("UICorner")
+		local ServerBtnStroke = Instance.new("UIStroke")
+		local ServerIco = Instance.new("ImageLabel")
+		local ServerIndicator = Instance.new("Frame")
+		local ServerIndicatorCorner = Instance.new("UICorner")
+
+		Server.Name = serverName .. "Server"
+		Server.Parent = ServersHold
+		Server.BackgroundColor3 = Theme.ControlBg
+		Server.Size = UDim2.new(0, 46, 0, 46)
+		Server.AutoButtonColor = false
+		Server.Font = Enum.Font.GothamBold
+		Server.Text = ""
+		Server.TextColor3 = Theme.TextPrimary
+		Server.TextSize = 16
+		Server.ZIndex = 3
+
+		ServerBtnCorner.CornerRadius = UDim.new(1, 0)
+		ServerBtnCorner.Name = "ServerCorner"
+		ServerBtnCorner.Parent = Server
+
+		ServerBtnStroke.Color = Theme.Stroke
+		ServerBtnStroke.Thickness = 1
+		ServerBtnStroke.Parent = Server
+
+		ServerIco.Name = "ServerIco"
+		ServerIco.Parent = Server
+		ServerIco.AnchorPoint = Vector2.new(0.5, 0.5)
+		ServerIco.BackgroundTransparency = 1
+		ServerIco.Position = UDim2.new(0.5, 0, 0.5, 0)
+		ServerIco.Size = UDim2.new(0, 24, 0, 24)
+		ServerIco.Image = ""
+		ServerIco.ZIndex = 4
+
+		ServerIndicator.Name = "ServerIndicator"
+		ServerIndicator.Parent = Server
+		ServerIndicator.AnchorPoint = Vector2.new(0.5, 0.5)
+		ServerIndicator.BackgroundColor3 = Theme.Accent
+		ServerIndicator.Position = UDim2.new(0, -8, 0.5, 0)
+		ServerIndicator.Size = UDim2.new(0, 4, 0, 10)
+		ServerIndicator.ZIndex = 4
+
+		ServerIndicatorCorner.CornerRadius = UDim.new(1, 0)
+		ServerIndicatorCorner.Parent = ServerIndicator
+
+		ServersHold.CanvasSize = UDim2.new(0, 0, 0, ServersHoldLayout.AbsoluteContentSize.Y)
+
+		-- Server Main Container
+		local ServerFrame = Instance.new("Frame")
+		local ChannelSidebar = Instance.new("Frame")
+		local ServerTitle = Instance.new("TextLabel")
+		local ServerTitleLine = Instance.new("Frame")
+		local ServerChannelHolder = Instance.new("ScrollingFrame")
+		local ServerChannelHolderLayout = Instance.new("UIListLayout")
+		local ChannelHeader = Instance.new("Frame")
+		local ChannelHeaderLine = Instance.new("Frame")
+		local Hashtag = Instance.new("TextLabel")
+		local ChannelTitle = Instance.new("TextLabel")
+		local ChannelContentFrame = Instance.new("Frame")
+
+		ServerFrame.Name = "ServerFrame"
+		ServerFrame.Parent = ServersHolder
+		ServerFrame.BackgroundTransparency = 1
+		ServerFrame.Position = UDim2.new(0, 70, 0, 0)
+		ServerFrame.Size = UDim2.new(1, -70, 1, 0)
+		ServerFrame.Visible = false
+		ServerFrame.ZIndex = 2
+
+		ChannelSidebar.Name = "ChannelSidebar"
+		ChannelSidebar.Parent = ServerFrame
+		ChannelSidebar.BackgroundColor3 = Theme.PanelBg
+		ChannelSidebar.BackgroundTransparency = 0.25
+		ChannelSidebar.BorderSizePixel = 0
+		ChannelSidebar.Size = UDim2.new(0, 180, 1, -46)
+		ChannelSidebar.ZIndex = 2
+
+		ServerTitle.Name = "ServerTitle"
+		ServerTitle.Parent = ChannelSidebar
+		ServerTitle.BackgroundTransparency = 1
+		ServerTitle.Position = UDim2.new(0, 14, 0, 0)
+		ServerTitle.Size = UDim2.new(1, -28, 0, 38)
+		ServerTitle.Font = Enum.Font.GothamBold
+		ServerTitle.Text = serverName
+		ServerTitle.TextColor3 = Theme.TextPrimary
+		ServerTitle.TextSize = 14
+		ServerTitle.TextXAlignment = Enum.TextXAlignment.Left
+		ServerTitle.ZIndex = 3
+
+		ServerTitleLine.Parent = ChannelSidebar
+		ServerTitleLine.BackgroundColor3 = Theme.AbstractLine
+		ServerTitleLine.BorderSizePixel = 0
+		ServerTitleLine.Position = UDim2.new(0, 0, 0, 38)
+		ServerTitleLine.Size = UDim2.new(1, 0, 0, 1)
+		ServerTitleLine.ZIndex = 3
+
+		ServerChannelHolder.Name = "ServerChannelHolder"
+		ServerChannelHolder.Parent = ChannelSidebar
+		ServerChannelHolder.Active = true
+		ServerChannelHolder.BackgroundTransparency = 1
+		ServerChannelHolder.BorderSizePixel = 0
+		ServerChannelHolder.Position = UDim2.new(0, 8, 0, 46)
+		ServerChannelHolder.Size = UDim2.new(1, -16, 1, -52)
+		ServerChannelHolder.CanvasSize = UDim2.new(0, 0, 0, 0)
+		ServerChannelHolder.ScrollBarThickness = 2
+		ServerChannelHolder.ScrollBarImageColor3 = Theme.AbstractLine
+		ServerChannelHolder.ZIndex = 3
+
+		ServerChannelHolderLayout.Parent = ServerChannelHolder
+		ServerChannelHolderLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		ServerChannelHolderLayout.Padding = UDim.new(0, 4)
+
+		ChannelHeader.Name = "ChannelHeader"
+		ChannelHeader.Parent = ServerFrame
+		ChannelHeader.BackgroundColor3 = Theme.MainBg
+		ChannelHeader.BackgroundTransparency = 0.35
+		ChannelHeader.BorderSizePixel = 0
+		ChannelHeader.Position = UDim2.new(0, 180, 0, 0)
+		ChannelHeader.Size = UDim2.new(1, -180, 0, 38)
+		ChannelHeader.ZIndex = 2
+
+		ChannelHeaderLine.Parent = ChannelHeader
+		ChannelHeaderLine.BackgroundColor3 = Theme.AbstractLine
+		ChannelHeaderLine.BorderSizePixel = 0
+		ChannelHeaderLine.Position = UDim2.new(0, 0, 1, -1)
+		ChannelHeaderLine.Size = UDim2.new(1, 0, 0, 1)
+		ChannelHeaderLine.ZIndex = 3
+
+		Hashtag.Parent = ChannelHeader
+		Hashtag.BackgroundTransparency = 1
+		Hashtag.Position = UDim2.new(0, 14, 0, 0)
+		Hashtag.Size = UDim2.new(0, 18, 1, 0)
+		Hashtag.Font = Enum.Font.GothamBold
+		Hashtag.Text = "//"
+		Hashtag.TextColor3 = Theme.TextSecondary
+		Hashtag.TextSize = 15
+		Hashtag.ZIndex = 3
+
+		ChannelTitle.Parent = ChannelHeader
+		ChannelTitle.BackgroundTransparency = 1
+		ChannelTitle.Position = UDim2.new(0, 36, 0, 0)
+		ChannelTitle.Size = UDim2.new(1, -48, 1, 0)
+		ChannelTitle.Font = Enum.Font.GothamSemibold
+		ChannelTitle.Text = ""
+		ChannelTitle.TextColor3 = Theme.TextPrimary
+		ChannelTitle.TextSize = 14
+		ChannelTitle.TextXAlignment = Enum.TextXAlignment.Left
+		ChannelTitle.ZIndex = 3
+
+		ChannelContentFrame.Name = "ChannelContentFrame"
+		ChannelContentFrame.Parent = ServerFrame
+		ChannelContentFrame.BackgroundTransparency = 1
+		ChannelContentFrame.BorderSizePixel = 0
+		ChannelContentFrame.ClipsDescendants = true
+		ChannelContentFrame.Position = UDim2.new(0, 180, 0, 38)
+		ChannelContentFrame.Size = UDim2.new(1, -180, 1, -38)
+		ChannelContentFrame.ZIndex = 2
+
+		Server.MouseEnter:Connect(function()
+			if currentServerToggled ~= Server.Name then
+				TweenService:Create(Server, TweenInfo.new(0.2), {BackgroundColor3 = Theme.ControlHover}):Play()
+				TweenService:Create(ServerBtnCorner, TweenInfo.new(0.2), {CornerRadius = UDim.new(0, 12)}):Play()
+				TweenService:Create(ServerIndicator, TweenInfo.new(0.2), {Size = UDim2.new(0, 4, 0, 20)}):Play()
+			end
+		end)
+
+		Server.MouseLeave:Connect(function()
+			if currentServerToggled ~= Server.Name then
+				TweenService:Create(Server, TweenInfo.new(0.2), {BackgroundColor3 = Theme.ControlBg}):Play()
+				TweenService:Create(ServerBtnCorner, TweenInfo.new(0.2), {CornerRadius = UDim.new(1, 0)}):Play()
+				TweenService:Create(ServerIndicator, TweenInfo.new(0.2), {Size = UDim2.new(0, 4, 0, 10)}):Play()
+			end
+		end)
+
+		local function ActivateServer()
+			currentServerToggled = Server.Name
+			for _, v in ipairs(ServersHolder:GetChildren()) do
+				if v.Name == "ServerFrame" then
+					v.Visible = false
+				end
+			end
+			ServerFrame.Visible = true
+
+			for _, v in ipairs(ServersHold:GetChildren()) do
+				if v:IsA("TextButton") then
+					TweenService:Create(v, TweenInfo.new(0.2), {BackgroundColor3 = Theme.ControlBg, TextColor3 = Theme.TextPrimary}):Play()
+					TweenService:Create(v.ServerCorner, TweenInfo.new(0.2), {CornerRadius = UDim.new(1, 0)}):Play()
+					TweenService:Create(v.ServerIndicator, TweenInfo.new(0.2), {Size = UDim2.new(0, 4, 0, 10)}):Play()
+				end
+			end
+			TweenService:Create(Server, TweenInfo.new(0.2), {BackgroundColor3 = Theme.Accent, TextColor3 = Theme.MainBg}):Play()
+			TweenService:Create(ServerBtnCorner, TweenInfo.new(0.2), {CornerRadius = UDim.new(0, 12)}):Play()
+			TweenService:Create(ServerIndicator, TweenInfo.new(0.2), {Size = UDim2.new(0, 4, 0, 32)}):Play()
+		end
+
+		Server.MouseButton1Click:Connect(ActivateServer)
+
+		if not img or img == "" then
+			Server.Text = string.sub(serverName, 1, 2):upper()
+		else
+			ServerIco.Image = img
+		end
+
+		if not firstServer then
+			firstServer = true
+			ActivateServer()
+		end
+
+		local ChannelHold = {}
+		function ChannelHold:Channel(channelName)
+			local ChannelBtn = Instance.new("TextButton")
+			local ChannelBtnCorner = Instance.new("UICorner")
+			local ChannelBtnPrefix = Instance.new("TextLabel")
+			local ChannelBtnTitle = Instance.new("TextLabel")
+
+			ChannelBtn.Name = channelName .. "ChannelBtn"
+			ChannelBtn.Parent = ServerChannelHolder
+			ChannelBtn.BackgroundColor3 = Theme.ControlBg
+			ChannelBtn.BackgroundTransparency = 1
+			ChannelBtn.BorderSizePixel = 0
+			ChannelBtn.Size = UDim2.new(1, 0, 0, 30)
+			ChannelBtn.AutoButtonColor = false
+			ChannelBtn.Text = ""
+			ChannelBtn.ZIndex = 3
+
+			ChannelBtnCorner.CornerRadius = UDim.new(0, 5)
+			ChannelBtnCorner.Parent = ChannelBtn
+
+			ChannelBtnPrefix.Parent = ChannelBtn
+			ChannelBtnPrefix.BackgroundTransparency = 1
+			ChannelBtnPrefix.Position = UDim2.new(0, 8, 0, 0)
+			ChannelBtnPrefix.Size = UDim2.new(0, 16, 1, 0)
+			ChannelBtnPrefix.Font = Enum.Font.GothamBold
+			ChannelBtnPrefix.Text = ">"
+			ChannelBtnPrefix.TextColor3 = Theme.TextSecondary
+			ChannelBtnPrefix.TextSize = 13
+			ChannelBtnPrefix.ZIndex = 4
+
+			ChannelBtnTitle.Name = "ChannelBtnTitle"
+			ChannelBtnTitle.Parent = ChannelBtn
+			ChannelBtnTitle.BackgroundTransparency = 1
+			ChannelBtnTitle.Position = UDim2.new(0, 26, 0, 0)
+			ChannelBtnTitle.Size = UDim2.new(1, -30, 1, 0)
+			ChannelBtnTitle.Font = Enum.Font.GothamMedium
+			ChannelBtnTitle.Text = channelName
+			ChannelBtnTitle.TextColor3 = Theme.TextSecondary
+			ChannelBtnTitle.TextSize = 13
+			ChannelBtnTitle.TextXAlignment = Enum.TextXAlignment.Left
+			ChannelBtnTitle.ZIndex = 4
+
+			ServerChannelHolder.CanvasSize = UDim2.new(0, 0, 0, ServerChannelHolderLayout.AbsoluteContentSize.Y)
+
+			local ChannelHolder = Instance.new("ScrollingFrame")
+			local ChannelHolderLayout = Instance.new("UIListLayout")
+			local ChannelHolderPadding = Instance.new("UIPadding")
+
+			ChannelHolder.Name = "ChannelHolder"
+			ChannelHolder.Parent = ChannelContentFrame
+			ChannelHolder.Active = true
+			ChannelHolder.BackgroundTransparency = 1
+			ChannelHolder.BorderSizePixel = 0
+			ChannelHolder.Size = UDim2.new(1, 0, 1, 0)
+			ChannelHolder.ScrollBarThickness = 4
+			ChannelHolder.ScrollBarImageColor3 = Theme.Stroke
+			ChannelHolder.CanvasSize = UDim2.new(0, 0, 0, 0)
+			ChannelHolder.Visible = false
+			ChannelHolder.ZIndex = 3
+
+			ChannelHolderLayout.Parent = ChannelHolder
+			ChannelHolderLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			ChannelHolderLayout.Padding = UDim.new(0, 7)
+
+			ChannelHolderPadding.Parent = ChannelHolder
+			ChannelHolderPadding.PaddingTop = UDim.new(0, 10)
+			ChannelHolderPadding.PaddingLeft = UDim.new(0, 12)
+			ChannelHolderPadding.PaddingRight = UDim.new(0, 14)
+			ChannelHolderPadding.PaddingBottom = UDim.new(0, 12)
+
+			local function UpdateCanvas()
+				ChannelHolder.CanvasSize = UDim2.new(0, 0, 0, ChannelHolderLayout.AbsoluteContentSize.Y + 24)
+			end
+
+			ChannelBtn.MouseEnter:Connect(function()
+				if currentChannelToggled ~= ChannelBtn.Name then
+					ChannelBtn.BackgroundTransparency = 0.5
+					ChannelBtnTitle.TextColor3 = Theme.TextPrimary
+				end
+			end)
+
+			ChannelBtn.MouseLeave:Connect(function()
+				if currentChannelToggled ~= ChannelBtn.Name then
+					ChannelBtn.BackgroundTransparency = 1
+					ChannelBtnTitle.TextColor3 = Theme.TextSecondary
+				end
+			end)
+
+			local function ActivateChannel()
+				for _, v in ipairs(ChannelContentFrame:GetChildren()) do
+					if v.Name == "ChannelHolder" then
+						v.Visible = false
+					end
+				end
+				for _, v in ipairs(ServerChannelHolder:GetChildren()) do
+					if v:IsA("TextButton") then
+						v.BackgroundTransparency = 1
+						v.ChannelBtnTitle.TextColor3 = Theme.TextSecondary
+					end
+				end
+				ChannelHolder.Visible = true
+				ChannelTitle.Text = channelName
+				ChannelBtn.BackgroundTransparency = 0
+				ChannelBtn.BackgroundColor3 = Theme.ControlBg
+				ChannelBtnTitle.TextColor3 = Theme.TextPrimary
+				currentChannelToggled = ChannelBtn.Name
+			end
+
+			ChannelBtn.MouseButton1Click:Connect(ActivateChannel)
+
+			if not firstChannel then
+				firstChannel = true
+				ActivateChannel()
+			end
+
+			local ChannelContent = {}
+
+			-- 1. BUTTON
+			function ChannelContent:Button(btnText, callback)
+				local Button = Instance.new("TextButton")
+				local ButtonCorner = Instance.new("UICorner")
+				local ButtonStroke = Instance.new("UIStroke")
+
+				Button.Name = "Button"
+				Button.Parent = ChannelHolder
+				Button.BackgroundColor3 = Theme.ControlBg
+				Button.Size = UDim2.new(1, 0, 0, 32)
+				Button.AutoButtonColor = false
+				Button.Font = Enum.Font.GothamSemibold
+				Button.TextColor3 = Theme.TextPrimary
+				Button.TextSize = 13
+				Button.Text = btnText
+				Button.ZIndex = 4
+
+				ButtonCorner.CornerRadius = UDim.new(0, 5)
+				ButtonCorner.Parent = Button
+
+				ButtonStroke.Color = Theme.Stroke
+				ButtonStroke.Thickness = 1
+				ButtonStroke.Parent = Button
+
+				Button.MouseEnter:Connect(function()
+					TweenService:Create(Button, TweenInfo.new(0.15), {BackgroundColor3 = Theme.ControlHover}):Play()
+				end)
+				Button.MouseLeave:Connect(function()
+					TweenService:Create(Button, TweenInfo.new(0.15), {BackgroundColor3 = Theme.ControlBg}):Play()
+				end)
+				Button.MouseButton1Click:Connect(function()
+					TweenService:Create(Button, TweenInfo.new(0.08), {BackgroundColor3 = Theme.Accent, TextColor3 = Theme.MainBg}):Play()
+					task.delay(0.12, function()
+						TweenService:Create(Button, TweenInfo.new(0.15), {BackgroundColor3 = Theme.ControlBg, TextColor3 = Theme.TextPrimary}):Play()
+					end)
+					pcall(callback)
+				end)
+
+				UpdateCanvas()
+			end
+
+			-- 2. TOGGLE
+			function ChannelContent:Toggle(togText, default, callback)
+				local toggled = default == true
+				local ToggleFunc = {}
+
+				local Toggle = Instance.new("TextButton")
+				local ToggleCorner = Instance.new("UICorner")
+				local ToggleStroke = Instance.new("UIStroke")
+				local ToggleTitle = Instance.new("TextLabel")
+				local ToggleTrack = Instance.new("Frame")
+				local ToggleTrackCorner = Instance.new("UICorner")
+				local ToggleKnob = Instance.new("Frame")
+				local ToggleKnobCorner = Instance.new("UICorner")
+
+				Toggle.Name = "Toggle"
+				Toggle.Parent = ChannelHolder
+				Toggle.BackgroundColor3 = Theme.PanelBg
+				Toggle.Size = UDim2.new(1, 0, 0, 34)
+				Toggle.AutoButtonColor = false
+				Toggle.Text = ""
+				Toggle.ZIndex = 4
+
+				ToggleCorner.CornerRadius = UDim.new(0, 5)
+				ToggleCorner.Parent = Toggle
+
+				ToggleStroke.Color = Theme.Stroke
+				ToggleStroke.Thickness = 1
+				ToggleStroke.Parent = Toggle
+
+				ToggleTitle.Parent = Toggle
+				ToggleTitle.BackgroundTransparency = 1
+				ToggleTitle.Position = UDim2.new(0, 12, 0, 0)
+				ToggleTitle.Size = UDim2.new(1, -66, 1, 0)
+				ToggleTitle.Font = Enum.Font.Gotham
+				ToggleTitle.Text = togText
+				ToggleTitle.TextColor3 = toggled and Theme.TextPrimary or Theme.TextSecondary
+				ToggleTitle.TextSize = 13
+				ToggleTitle.TextXAlignment = Enum.TextXAlignment.Left
+				ToggleTitle.ZIndex = 5
+
+				ToggleTrack.Parent = Toggle
+				ToggleTrack.AnchorPoint = Vector2.new(1, 0.5)
+				ToggleTrack.BackgroundColor3 = toggled and Theme.Accent or Theme.InputBg
+				ToggleTrack.Position = UDim2.new(1, -12, 0.5, 0)
+				ToggleTrack.Size = UDim2.new(0, 38, 0, 20)
+				ToggleTrack.ZIndex = 5
+
+				ToggleTrackCorner.CornerRadius = UDim.new(1, 0)
+				ToggleTrackCorner.Parent = ToggleTrack
+
+				ToggleKnob.Parent = ToggleTrack
+				ToggleKnob.AnchorPoint = Vector2.new(0, 0.5)
+				ToggleKnob.BackgroundColor3 = toggled and Theme.MainBg or Theme.TextSecondary
+				ToggleKnob.Position = toggled and UDim2.new(1, -17, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+				ToggleKnob.Size = UDim2.new(0, 14, 0, 14)
+				ToggleKnob.ZIndex = 6
+
+				ToggleKnobCorner.CornerRadius = UDim.new(1, 0)
+				ToggleKnobCorner.Parent = ToggleKnob
+
+				local function SetState(state)
+					toggled = state
+					TweenService:Create(ToggleTrack, TweenInfo.new(0.2), {
+						BackgroundColor3 = toggled and Theme.Accent or Theme.InputBg
+					}):Play()
+					TweenService:Create(ToggleKnob, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+						Position = toggled and UDim2.new(1, -17, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
+						BackgroundColor3 = toggled and Theme.MainBg or Theme.TextSecondary
+					}):Play()
+					ToggleTitle.TextColor3 = toggled and Theme.TextPrimary or Theme.TextSecondary
+					pcall(callback, toggled)
+				end
+
+				Toggle.MouseButton1Click:Connect(function()
+					SetState(not toggled)
+				end)
+
+				function ToggleFunc:Set(val)
+					SetState(val == true)
+				end
+
+				UpdateCanvas()
+				return ToggleFunc
+			end
+
+			-- 3. SLIDER (Fixed math + full-bar click/drag)
+			function ChannelContent:Slider(sliderText, min, max, start, callback)
+				local SliderFunc = {}
+				local dragging = false
+				min = min or 0
+				max = max or 100
+				local currentVal = math.clamp(start or min, min, max)
+
+				local Slider = Instance.new("Frame")
+				local SliderCorner = Instance.new("UICorner")
+				local SliderStroke = Instance.new("UIStroke")
+				local SliderTitle = Instance.new("TextLabel")
+				local ValueText = Instance.new("TextLabel")
+				local SliderHitbox = Instance.new("TextButton")
+				local SliderBar = Instance.new("Frame")
+				local SliderBarCorner = Instance.new("UICorner")
+				local FillBar = Instance.new("Frame")
+				local FillBarCorner = Instance.new("UICorner")
+				local Knob = Instance.new("Frame")
+				local KnobCorner = Instance.new("UICorner")
+
+				Slider.Name = "Slider"
+				Slider.Parent = ChannelHolder
+				Slider.BackgroundColor3 = Theme.PanelBg
+				Slider.Size = UDim2.new(1, 0, 0, 46)
+				Slider.ZIndex = 4
+
+				SliderCorner.CornerRadius = UDim.new(0, 5)
+				SliderCorner.Parent = Slider
+
+				SliderStroke.Color = Theme.Stroke
+				SliderStroke.Thickness = 1
+				SliderStroke.Parent = Slider
+
+				SliderTitle.Parent = Slider
+				SliderTitle.BackgroundTransparency = 1
+				SliderTitle.Position = UDim2.new(0, 12, 0, 5)
+				SliderTitle.Size = UDim2.new(1, -80, 0, 18)
+				SliderTitle.Font = Enum.Font.Gotham
+				SliderTitle.Text = sliderText
+				SliderTitle.TextColor3 = Theme.TextSecondary
+				SliderTitle.TextSize = 13
+				SliderTitle.TextXAlignment = Enum.TextXAlignment.Left
+				SliderTitle.ZIndex = 5
+
+				ValueText.Parent = Slider
+				ValueText.BackgroundTransparency = 1
+				ValueText.Position = UDim2.new(1, -72, 0, 5)
+				ValueText.Size = UDim2.new(0, 60, 0, 18)
+				ValueText.Font = Enum.Font.GothamBold
+				ValueText.Text = tostring(currentVal)
+				ValueText.TextColor3 = Theme.TextPrimary
+				ValueText.TextSize = 12
+				ValueText.TextXAlignment = Enum.TextXAlignment.Right
+				ValueText.ZIndex = 5
+
+				SliderHitbox.Parent = Slider
+				SliderHitbox.BackgroundTransparency = 1
+				SliderHitbox.Position = UDim2.new(0, 12, 0, 24)
+				SliderHitbox.Size = UDim2.new(1, -24, 0, 16)
+				SliderHitbox.Text = ""
+				SliderHitbox.ZIndex = 6
+
+				SliderBar.Parent = SliderHitbox
+				SliderBar.AnchorPoint = Vector2.new(0, 0.5)
+				SliderBar.BackgroundColor3 = Theme.InputBg
+				SliderBar.Position = UDim2.new(0, 0, 0.5, 0)
+				SliderBar.Size = UDim2.new(1, 0, 0, 6)
+				SliderBar.ZIndex = 5
+
+				SliderBarCorner.CornerRadius = UDim.new(1, 0)
+				SliderBarCorner.Parent = SliderBar
+
+				local initAlpha = (max > min) and ((currentVal - min) / (max - min)) or 0
+
+				FillBar.Parent = SliderBar
+				FillBar.BackgroundColor3 = Theme.Accent
+				FillBar.Size = UDim2.new(initAlpha, 0, 1, 0)
+				FillBar.ZIndex = 6
+
+				FillBarCorner.CornerRadius = UDim.new(1, 0)
+				FillBarCorner.Parent = FillBar
+
+				Knob.Parent = SliderBar
+				Knob.AnchorPoint = Vector2.new(0.5, 0.5)
+				Knob.BackgroundColor3 = Theme.TextPrimary
+				Knob.Position = UDim2.new(initAlpha, 0, 0.5, 0)
+				Knob.Size = UDim2.new(0, 12, 0, 12)
+				Knob.ZIndex = 7
+
+				KnobCorner.CornerRadius = UDim.new(1, 0)
+				KnobCorner.Parent = Knob
+
+				local function UpdateFromInput(input)
+					local alpha = math.clamp((input.Position.X - SliderBar.AbsolutePosition.X) / SliderBar.AbsoluteSize.X, 0, 1)
+					local val = math.floor(min + (max - min) * alpha + 0.5)
+					currentVal = val
+					FillBar.Size = UDim2.new(alpha, 0, 1, 0)
+					Knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+					ValueText.Text = tostring(val)
+					pcall(callback, val)
+				end
+
+				SliderHitbox.InputBegan:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+						dragging = true
+						UpdateFromInput(input)
+					end
+				end)
+
+				UserInputService.InputEnded:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+						dragging = false
+					end
+				end)
+
+				UserInputService.InputChanged:Connect(function(input)
+					if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+						UpdateFromInput(input)
+					end
+				end)
+
+				function SliderFunc:Change(newVal)
+					currentVal = math.clamp(newVal, min, max)
+					local alpha = (max > min) and ((currentVal - min) / (max - min)) or 0
+					FillBar.Size = UDim2.new(alpha, 0, 1, 0)
+					Knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+					ValueText.Text = tostring(currentVal)
+					pcall(callback, currentVal)
+				end
+
+				UpdateCanvas()
+				return SliderFunc
+			end
+
+			-- 4. TEXTBOX
+			function ChannelContent:Textbox(boxText, placeholderText, clearOnEnter, callback)
+				local TextboxHolder = Instance.new("Frame")
+				local HolderCorner = Instance.new("UICorner")
+				local HolderStroke = Instance.new("UIStroke")
+				local BoxTitle = Instance.new("TextLabel")
+				local InputBg = Instance.new("Frame")
+				local InputCorner = Instance.new("UICorner")
+				local InputStroke = Instance.new("UIStroke")
+				local TextBox = Instance.new("TextBox")
+
+				TextboxHolder.Name = "Textbox"
+				TextboxHolder.Parent = ChannelHolder
+				TextboxHolder.BackgroundColor3 = Theme.PanelBg
+				TextboxHolder.Size = UDim2.new(1, 0, 0, 62)
+				TextboxHolder.ZIndex = 4
+
+				HolderCorner.CornerRadius = UDim.new(0, 5)
+				HolderCorner.Parent = TextboxHolder
+
+				HolderStroke.Color = Theme.Stroke
+				HolderStroke.Thickness = 1
+				HolderStroke.Parent = TextboxHolder
+
+				BoxTitle.Parent = TextboxHolder
+				BoxTitle.BackgroundTransparency = 1
+				BoxTitle.Position = UDim2.new(0, 12, 0, 5)
+				BoxTitle.Size = UDim2.new(1, -24, 0, 18)
+				BoxTitle.Font = Enum.Font.Gotham
+				BoxTitle.Text = boxText
+				BoxTitle.TextColor3 = Theme.TextSecondary
+				BoxTitle.TextSize = 13
+				BoxTitle.TextXAlignment = Enum.TextXAlignment.Left
+				BoxTitle.ZIndex = 5
+
+				InputBg.Parent = TextboxHolder
+				InputBg.BackgroundColor3 = Theme.InputBg
+				InputBg.Position = UDim2.new(0, 10, 0, 26)
+				InputBg.Size = UDim2.new(1, -20, 0, 28)
+				InputBg.ZIndex = 5
+
+				InputCorner.CornerRadius = UDim.new(0, 4)
+				InputCorner.Parent = InputBg
+
+				InputStroke.Color = Theme.Stroke
+				InputStroke.Thickness = 1
+				InputStroke.Parent = InputBg
+
+				TextBox.Parent = InputBg
+				TextBox.BackgroundTransparency = 1
+				TextBox.Position = UDim2.new(0, 10, 0, 0)
+				TextBox.Size = UDim2.new(1, -20, 1, 0)
+				TextBox.Font = Enum.Font.Gotham
+				TextBox.PlaceholderColor3 = Theme.AccentMuted
+				TextBox.PlaceholderText = placeholderText or "Enter text..."
+				TextBox.Text = ""
+				TextBox.TextColor3 = Theme.TextPrimary
+				TextBox.TextSize = 13
+				TextBox.TextXAlignment = Enum.TextXAlignment.Left
+				TextBox.ClearTextOnFocus = false
+				TextBox.ZIndex = 6
+
+				TextBox.Focused:Connect(function()
+					TweenService:Create(InputStroke, TweenInfo.new(0.2), {Color = Theme.Accent}):Play()
+				end)
+
+				TextBox.FocusLost:Connect(function(enterPressed)
+					TweenService:Create(InputStroke, TweenInfo.new(0.2), {Color = Theme.Stroke}):Play()
+					if enterPressed and #TextBox.Text > 0 then
+						pcall(callback, TextBox.Text)
+						if clearOnEnter then
+							TextBox.Text = ""
+						end
+					end
+				end)
+
+				UpdateCanvas()
+			end
+
+			-- 5. DROPDOWN
+			function ChannelContent:Dropdown(dropText, list, callback)
+				local DropFunc = {}
+				local open = false
+				local items = list or {}
+
+				local Dropdown = Instance.new("Frame")
+				local DropCorner = Instance.new("UICorner")
+				local DropStroke = Instance.new("UIStroke")
+				local DropTitle = Instance.new("TextLabel")
+				local HeaderBtn = Instance.new("TextButton")
+				local HeaderCorner = Instance.new("UICorner")
+				local SelectedLabel = Instance.new("TextLabel")
+				local Arrow = Instance.new("TextLabel")
+				local ItemsScroll = Instance.new("ScrollingFrame")
+				local ItemsLayout = Instance.new("UIListLayout")
+
+				Dropdown.Name = "Dropdown"
+				Dropdown.Parent = ChannelHolder
+				Dropdown.BackgroundColor3 = Theme.PanelBg
+				Dropdown.ClipsDescendants = true
+				Dropdown.Size = UDim2.new(1, 0, 0, 62)
+				Dropdown.ZIndex = 4
+
+				DropCorner.CornerRadius = UDim.new(0, 5)
+				DropCorner.Parent = Dropdown
+
+				DropStroke.Color = Theme.Stroke
+				DropStroke.Thickness = 1
+				DropStroke.Parent = Dropdown
+
+				DropTitle.Parent = Dropdown
+				DropTitle.BackgroundTransparency = 1
+				DropTitle.Position = UDim2.new(0, 12, 0, 5)
+				DropTitle.Size = UDim2.new(1, -24, 0, 18)
+				DropTitle.Font = Enum.Font.Gotham
+				DropTitle.Text = dropText
+				DropTitle.TextColor3 = Theme.TextSecondary
+				DropTitle.TextSize = 13
+				DropTitle.TextXAlignment = Enum.TextXAlignment.Left
+				DropTitle.ZIndex = 5
+
+				HeaderBtn.Parent = Dropdown
+				HeaderBtn.BackgroundColor3 = Theme.InputBg
+				HeaderBtn.Position = UDim2.new(0, 10, 0, 26)
+				HeaderBtn.Size = UDim2.new(1, -20, 0, 28)
+				HeaderBtn.AutoButtonColor = false
+				HeaderBtn.Text = ""
+				HeaderBtn.ZIndex = 5
+
+				HeaderCorner.CornerRadius = UDim.new(0, 4)
+				HeaderCorner.Parent = HeaderBtn
+
+				SelectedLabel.Parent = HeaderBtn
+				SelectedLabel.BackgroundTransparency = 1
+				SelectedLabel.Position = UDim2.new(0, 10, 0, 0)
+				SelectedLabel.Size = UDim2.new(1, -34, 1, 0)
+				SelectedLabel.Font = Enum.Font.Gotham
+				SelectedLabel.Text = "Select..."
+				SelectedLabel.TextColor3 = Theme.TextPrimary
+				SelectedLabel.TextSize = 13
+				SelectedLabel.TextXAlignment = Enum.TextXAlignment.Left
+				SelectedLabel.ZIndex = 6
+
+				Arrow.Parent = HeaderBtn
+				Arrow.BackgroundTransparency = 1
+				Arrow.Position = UDim2.new(1, -24, 0, 0)
+				Arrow.Size = UDim2.new(0, 20, 1, 0)
+				Arrow.Font = Enum.Font.GothamBold
+				Arrow.Text = "v"
+				Arrow.TextColor3 = Theme.TextSecondary
+				Arrow.TextSize = 12
+				Arrow.ZIndex = 6
+
+				ItemsScroll.Parent = Dropdown
+				ItemsScroll.Active = true
+				ItemsScroll.BackgroundTransparency = 1
+				ItemsScroll.BorderSizePixel = 0
+				ItemsScroll.Position = UDim2.new(0, 10, 0, 58)
+				ItemsScroll.Size = UDim2.new(1, -20, 0, 0)
+				ItemsScroll.ScrollBarThickness = 3
+				ItemsScroll.ScrollBarImageColor3 = Theme.Stroke
+				ItemsScroll.ZIndex = 5
+
+				ItemsLayout.Parent = ItemsScroll
+				ItemsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+				ItemsLayout.Padding = UDim.new(0, 3)
+
+				local function RefreshSize()
+					local count = 0
+					for _, child in ipairs(ItemsScroll:GetChildren()) do
+						if child:IsA("TextButton") then
+							count += 1
+						end
+					end
+					local listHeight = math.min(count * 29, 116)
+					ItemsScroll.CanvasSize = UDim2.new(0, 0, 0, count * 29)
+					ItemsScroll.Size = UDim2.new(1, -20, 0, listHeight)
+					if open then
+						Dropdown.Size = UDim2.new(1, 0, 0, 64 + listHeight)
+						Arrow.Text = "^"
+					else
+						Dropdown.Size = UDim2.new(1, 0, 0, 62)
+						Arrow.Text = "v"
+					end
+					UpdateCanvas()
+				end
+
+				function DropFunc:Add(itemText)
+					local Item = Instance.new("TextButton")
+					local ItemCorner = Instance.new("UICorner")
+					Item.Name = "Item"
+					Item.Parent = ItemsScroll
+					Item.BackgroundColor3 = Theme.ControlBg
+					Item.Size = UDim2.new(1, -4, 0, 26)
+					Item.AutoButtonColor = false
+					Item.Font = Enum.Font.Gotham
+					Item.Text = "  " .. tostring(itemText)
+					Item.TextColor3 = Theme.TextSecondary
+					Item.TextSize = 13
+					Item.TextXAlignment = Enum.TextXAlignment.Left
+					Item.ZIndex = 6
+
+					ItemCorner.CornerRadius = UDim.new(0, 4)
+					ItemCorner.Parent = Item
+
+					Item.MouseEnter:Connect(function()
+						Item.BackgroundColor3 = Theme.ControlHover
+						Item.TextColor3 = Theme.TextPrimary
+					end)
+					Item.MouseLeave:Connect(function()
+						Item.BackgroundColor3 = Theme.ControlBg
+						Item.TextColor3 = Theme.TextSecondary
+					end)
+					Item.MouseButton1Click:Connect(function()
+						SelectedLabel.Text = tostring(itemText)
+						open = false
+						RefreshSize()
+						pcall(callback, itemText)
+					end)
+					RefreshSize()
+				end
+
+				function DropFunc:Clear()
+					for _, child in ipairs(ItemsScroll:GetChildren()) do
+						if child:IsA("TextButton") then
+							child:Destroy()
+						end
+					end
+					SelectedLabel.Text = "Select..."
+					open = false
+					RefreshSize()
+				end
+
+				HeaderBtn.MouseButton1Click:Connect(function()
+					open = not open
+					RefreshSize()
+				end)
+
+				for _, v in ipairs(items) do
+					DropFunc:Add(v)
+				end
+
+				UpdateCanvas()
+				return DropFunc
+			end
+
+			-- 6. COLORPICKER
+			function ChannelContent:Colorpicker(cpText, preset, callback)
+				preset = preset or Color3.fromRGB(255, 255, 255)
+				local h, s, v = Color3.toHSV(preset)
+				local draggingColor = false
+				local draggingHue = false
+
+				local CpFrame = Instance.new("Frame")
+				local CpCorner = Instance.new("UICorner")
+				local CpStroke = Instance.new("UIStroke")
+				local CpTitle = Instance.new("TextLabel")
+				local SatValBox = Instance.new("ImageLabel")
+				local SatValCorner = Instance.new("UICorner")
+				local SatValCursor = Instance.new("Frame")
+				local SatValCursorCorner = Instance.new("UICorner")
+				local HueBox = Instance.new("Frame")
+				local HueCorner = Instance.new("UICorner")
+				local HueGrad = Instance.new("UIGradient")
+				local HueCursor = Instance.new("Frame")
+				local PreviewBox = Instance.new("Frame")
+				local PreviewCorner = Instance.new("UICorner")
+
+				CpFrame.Name = "Colorpicker"
+				CpFrame.Parent = ChannelHolder
+				CpFrame.BackgroundColor3 = Theme.PanelBg
+				CpFrame.Size = UDim2.new(1, 0, 0, 152)
+				CpFrame.ZIndex = 4
+
+				CpCorner.CornerRadius = UDim.new(0, 5)
+				CpCorner.Parent = CpFrame
+
+				CpStroke.Color = Theme.Stroke
+				CpStroke.Thickness = 1
+				CpStroke.Parent = CpFrame
+
+				CpTitle.Parent = CpFrame
+				CpTitle.BackgroundTransparency = 1
+				CpTitle.Position = UDim2.new(0, 12, 0, 5)
+				CpTitle.Size = UDim2.new(1, -24, 0, 18)
+				CpTitle.Font = Enum.Font.Gotham
+				CpTitle.Text = cpText or "Colorpicker"
+				CpTitle.TextColor3 = Theme.TextSecondary
+				CpTitle.TextSize = 13
+				CpTitle.TextXAlignment = Enum.TextXAlignment.Left
+				CpTitle.ZIndex = 5
+
+				SatValBox.Parent = CpFrame
+				SatValBox.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+				SatValBox.Position = UDim2.new(0, 12, 0, 28)
+				SatValBox.Size = UDim2.new(0, 180, 0, 112)
+				SatValBox.Image = "rbxassetid://4155801252"
+				SatValBox.ZIndex = 5
+
+				SatValCorner.CornerRadius = UDim.new(0, 4)
+				SatValCorner.Parent = SatValBox
+
+				SatValCursor.Parent = SatValBox
+				SatValCursor.AnchorPoint = Vector2.new(0.5, 0.5)
+				SatValCursor.BackgroundColor3 = Color3.new(1, 1, 1)
+				SatValCursor.Position = UDim2.new(s, 0, 1 - v, 0)
+				SatValCursor.Size = UDim2.new(0, 10, 0, 10)
+				SatValCursor.ZIndex = 6
+
+				SatValCursorCorner.CornerRadius = UDim.new(1, 0)
+				SatValCursorCorner.Parent = SatValCursor
+
+				HueBox.Parent = CpFrame
+				HueBox.BackgroundColor3 = Color3.new(1, 1, 1)
+				HueBox.Position = UDim2.new(0, 200, 0, 28)
+				HueBox.Size = UDim2.new(0, 18, 0, 112)
+				HueBox.ZIndex = 5
+
+				HueCorner.CornerRadius = UDim.new(0, 4)
+				HueCorner.Parent = HueBox
+
+				HueGrad.Rotation = 90
+				HueGrad.Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 4)),
+					ColorSequenceKeypoint.new(0.17, Color3.fromRGB(234, 255, 0)),
+					ColorSequenceKeypoint.new(0.33, Color3.fromRGB(21, 255, 0)),
+					ColorSequenceKeypoint.new(0.50, Color3.fromRGB(0, 255, 255)),
+					ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 17, 255)),
+					ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 251)),
+					ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 4))
+				})
+				HueGrad.Parent = HueBox
+
+				HueCursor.Parent = HueBox
+				HueCursor.AnchorPoint = Vector2.new(0.5, 0.5)
+				HueCursor.BackgroundColor3 = Color3.new(1, 1, 1)
+				HueCursor.BorderSizePixel = 0
+				HueCursor.Position = UDim2.new(0.5, 0, 1 - h, 0)
+				HueCursor.Size = UDim2.new(1, 4, 0, 4)
+				HueCursor.ZIndex = 6
+
+				PreviewBox.Parent = CpFrame
+				PreviewBox.BackgroundColor3 = preset
+				PreviewBox.Position = UDim2.new(0, 228, 0, 28)
+				PreviewBox.Size = UDim2.new(0, 34, 0, 34)
+				PreviewBox.ZIndex = 5
+
+				PreviewCorner.CornerRadius = UDim.new(0, 4)
+				PreviewCorner.Parent = PreviewBox
+
+				local function ApplyColor()
+					local col = Color3.fromHSV(h, s, v)
+					SatValBox.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+					PreviewBox.BackgroundColor3 = col
+					pcall(callback, col)
+				end
+
+				SatValBox.InputBegan:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 then
+						draggingColor = true
+					end
+				end)
+				HueBox.InputBegan:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 then
+						draggingHue = true
+					end
+				end)
+				UserInputService.InputEnded:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 then
+						draggingColor = false
+						draggingHue = false
+					end
+				end)
+				UserInputService.InputChanged:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseMovement then
+						if draggingColor then
+							local cx = math.clamp((input.Position.X - SatValBox.AbsolutePosition.X) / SatValBox.AbsoluteSize.X, 0, 1)
+							local cy = math.clamp((input.Position.Y - SatValBox.AbsolutePosition.Y) / SatValBox.AbsoluteSize.Y, 0, 1)
+							SatValCursor.Position = UDim2.new(cx, 0, cy, 0)
+							s = cx
+							v = 1 - cy
+							ApplyColor()
+						elseif draggingHue then
+							local hy = math.clamp((input.Position.Y - HueBox.AbsolutePosition.Y) / HueBox.AbsoluteSize.Y, 0, 1)
+							HueCursor.Position = UDim2.new(0.5, 0, hy, 0)
+							h = 1 - hy
+							ApplyColor()
+						end
+					end
+				end)
+
+				UpdateCanvas()
+			end
+
+			-- 7. SEPERATOR
+			function ChannelContent:Seperator()
+				local Sep = Instance.new("Frame")
+				Sep.Name = "Seperator"
+				Sep.Parent = ChannelHolder
+				Sep.BackgroundColor3 = Theme.AbstractLine
+				Sep.BorderSizePixel = 0
+				Sep.Size = UDim2.new(1, 0, 0, 2)
+				Sep.ZIndex = 4
+				UpdateCanvas()
+			end
+
+			-- 8. LABEL
+			function ChannelContent:Label(labelText)
+				local LabelFunc = {}
+				local Label = Instance.new("Frame")
+				local LabelCorner = Instance.new("UICorner")
+				local LabelTitle = Instance.new("TextLabel")
+
+				Label.Name = "Label"
+				Label.Parent = ChannelHolder
+				Label.BackgroundColor3 = Theme.PanelBg
+				Label.BackgroundTransparency = 0.4
+				Label.Size = UDim2.new(1, 0, 0, 28)
+				Label.ZIndex = 4
+
+				LabelCorner.CornerRadius = UDim.new(0, 5)
+				LabelCorner.Parent = Label
+
+				LabelTitle.Parent = Label
+				LabelTitle.BackgroundTransparency = 1
+				LabelTitle.Position = UDim2.new(0, 12, 0, 0)
+				LabelTitle.Size = UDim2.new(1, -24, 1, 0)
+				LabelTitle.Font = Enum.Font.GothamMedium
+				LabelTitle.Text = labelText
+				LabelTitle.TextColor3 = Theme.TextSecondary
+				LabelTitle.TextSize = 13
+				LabelTitle.TextXAlignment = Enum.TextXAlignment.Left
+				LabelTitle.ZIndex = 5
+
+				function LabelFunc:Set(newText)
+					LabelTitle.Text = newText
+				end
+
+				UpdateCanvas()
+				return LabelFunc
+			end
+
+			-- 9. KEYBIND
+			function ChannelContent:Bind(bindText, presetBind, callback)
+				local Key = presetBind and presetBind.Name or "None"
+				local listening = false
+
+				local Keybind = Instance.new("TextButton")
+				local BindCorner = Instance.new("UICorner")
+				local BindStroke = Instance.new("UIStroke")
+				local BindTitle = Instance.new("TextLabel")
+				local KeyBadge = Instance.new("TextLabel")
+				local BadgeCorner = Instance.new("UICorner")
+
+				Keybind.Name = "Keybind"
+				Keybind.Parent = ChannelHolder
+				Keybind.BackgroundColor3 = Theme.PanelBg
+				Keybind.Size = UDim2.new(1, 0, 0, 34)
+				Keybind.AutoButtonColor = false
+				Keybind.Text = ""
+				Keybind.ZIndex = 4
+
+				BindCorner.CornerRadius = UDim.new(0, 5)
+				BindCorner.Parent = Keybind
+
+				BindStroke.Color = Theme.Stroke
+				BindStroke.Thickness = 1
+				BindStroke.Parent = Keybind
+
+				BindTitle.Parent = Keybind
+				BindTitle.BackgroundTransparency = 1
+				BindTitle.Position = UDim2.new(0, 12, 0, 0)
+				BindTitle.Size = UDim2.new(1, -110, 1, 0)
+				BindTitle.Font = Enum.Font.Gotham
+				BindTitle.Text = bindText
+				BindTitle.TextColor3 = Theme.TextSecondary
+				BindTitle.TextSize = 13
+				BindTitle.TextXAlignment = Enum.TextXAlignment.Left
+				BindTitle.ZIndex = 5
+
+				KeyBadge.Parent = Keybind
+				KeyBadge.AnchorPoint = Vector2.new(1, 0.5)
+				KeyBadge.BackgroundColor3 = Theme.InputBg
+				KeyBadge.Position = UDim2.new(1, -10, 0.5, 0)
+				KeyBadge.Size = UDim2.new(0, 80, 0, 22)
+				KeyBadge.Font = Enum.Font.GothamBold
+				KeyBadge.Text = Key
+				KeyBadge.TextColor3 = Theme.TextPrimary
+				KeyBadge.TextSize = 11
+				KeyBadge.ZIndex = 5
+
+				BadgeCorner.CornerRadius = UDim.new(0, 4)
+				BadgeCorner.Parent = KeyBadge
+
+				Keybind.MouseButton1Click:Connect(function()
+					listening = true
+					KeyBadge.Text = "..."
+				end)
+
+				UserInputService.InputBegan:Connect(function(input, gp)
+					if listening then
+						if input.KeyCode ~= Enum.KeyCode.Unknown then
+							Key = input.KeyCode.Name
+							KeyBadge.Text = Key
+							listening = false
+						end
+					elseif not gp and input.KeyCode.Name == Key then
+						pcall(callback)
+					end
+				end)
+
+				UpdateCanvas()
+			end
+
+			return ChannelContent
+		end
+
+		return ChannelHold
+	end
+
+	return ServerHold
+end
+
+return FavenLib
