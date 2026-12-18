@@ -2,15 +2,12 @@ local FavenLib = {}
 
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
-local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
-local Mouse = LocalPlayer:GetMouse()
 
--- Color Palette (Dark Grey & Black Abstract)
 local Theme = {
 	MainBg = Color3.fromRGB(24, 25, 28),
 	SidebarBg = Color3.fromRGB(20, 21, 24),
@@ -25,33 +22,292 @@ local Theme = {
 	TextSecondary = Color3.fromRGB(150, 155, 165),
 	AbstractLine = Color3.fromRGB(10, 10, 12),
 	Success = Color3.fromRGB(85, 195, 130),
-	Danger = Color3.fromRGB(220, 75, 75)
+	Danger = Color3.fromRGB(220, 75, 75),
 }
+
+FavenLib.Theme = Theme
+
+local ThemeChanged = Instance.new("BindableEvent")
+FavenLib.ThemeChanged = ThemeChanged
+
+local ThemeBindings = {}
+local ThemeCallbacks = {}
+local ConfigRegistry = {}
+local LogEntries = {}
+local LogListeners = {}
+local MemoryStore = {}
+
+local ConfigState = {
+	FileName = "favenlib_config.json",
+	LogFileName = "favenlib_logs.json",
+	AutoSave = true,
+	TintSurfaces = true,
+	Values = {},
+}
+
+local function HasFileIO()
+	return (typeof(isfile) == "function") and (typeof(readfile) == "function") and (typeof(writefile) == "function")
+end
+
+local function ReadStore(key)
+	if HasFileIO() then
+		local ok, data = pcall(function()
+			if isfile(key) then
+				return readfile(key)
+			end
+			return nil
+		end)
+		if ok and data then
+			return data
+		end
+	end
+	return MemoryStore[key]
+end
+
+local function WriteStore(key, content)
+	MemoryStore[key] = content
+	if HasFileIO() then
+		pcall(function()
+			writefile(key, content)
+		end)
+	end
+end
+
+local function ColorToTable(c)
+	return { c.R, c.G, c.B }
+end
+
+local function TableToColor(t, fallback)
+	if typeof(t) == "table" and #t == 3 then
+		return Color3.new(tonumber(t[1]) or 0, tonumber(t[2]) or 0, tonumber(t[3]) or 0)
+	end
+	return fallback
+end
+
+local function Luminance(c)
+	local function ch(v)
+		return (v <= 0.03928) and (v / 12.92) or ((v + 0.055) / 1.055) ^ 2.4
+	end
+	return 0.2126 * ch(c.R) + 0.7152 * ch(c.G) + 0.0722 * ch(c.B)
+end
+
+function FavenLib:BindTheme(inst, prop, role, tweenDuration)
+	table.insert(ThemeBindings, {
+		inst = inst,
+		prop = prop,
+		role = role,
+		duration = tweenDuration or 0,
+	})
+	local val = Theme[role]
+	if val ~= nil then
+		pcall(function()
+			(inst :: any)[prop] = val
+		end)
+	end
+end
+
+function FavenLib:OnThemeChanged(fn)
+	table.insert(ThemeCallbacks, fn)
+	return ThemeChanged.Event:Connect(fn)
+end
+
+function FavenLib:ApplyTheme(tweenTime)
+	local alive = {}
+	for _, entry in ipairs(ThemeBindings) do
+		local inst = entry.inst
+		if inst and inst.Parent then
+			table.insert(alive, entry)
+			local val = Theme[entry.role]
+			if val ~= nil then
+				if tweenTime and tweenTime > 0 then
+					pcall(function()
+						TweenService:Create(inst, TweenInfo.new(tweenTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+							[entry.prop] = val,
+						}):Play()
+					end)
+				else
+					pcall(function()
+						(inst :: any)[entry.prop] = val
+					end)
+				end
+			end
+		end
+	end
+	ThemeBindings = alive
+
+	for _, fn in ipairs(ThemeCallbacks) do
+		pcall(fn, Theme)
+	end
+	ThemeChanged:Fire(Theme)
+end
+
+function FavenLib:SetAccent(accentColor, tintSurfaces, tweenTime)
+	if typeof(accentColor) ~= "Color3" then
+		return
+	end
+	if tintSurfaces ~= nil then
+		ConfigState.TintSurfaces = tintSurfaces == true
+	end
+
+	local h, s, v = accentColor:ToHSV()
+	Theme.Accent = accentColor
+	Theme.AccentMuted = Color3.fromHSV(h, math.clamp(s * 0.45, 0, 0.5), math.clamp(v * 0.65 + 0.15, 0.2, 0.85))
+	Theme.TextPrimary = (Luminance(accentColor) > 0.78) and Color3.fromRGB(240, 242, 245) or Color3.fromRGB(240, 242, 245)
+
+	if ConfigState.TintSurfaces then
+		Theme.MainBg = Color3.fromHSV(h, math.clamp(s * 0.18, 0, 0.22), 0.11)
+		Theme.SidebarBg = Color3.fromHSV(h, math.clamp(s * 0.22, 0, 0.26), 0.085)
+		Theme.PanelBg = Color3.fromHSV(h, math.clamp(s * 0.16, 0, 0.20), 0.14)
+		Theme.ControlBg = Color3.fromHSV(h, math.clamp(s * 0.18, 0, 0.22), 0.17)
+		Theme.ControlHover = Color3.fromHSV(h, math.clamp(s * 0.22, 0, 0.26), 0.21)
+		Theme.InputBg = Color3.fromHSV(h, math.clamp(s * 0.15, 0, 0.18), 0.095)
+		Theme.Stroke = Color3.fromHSV(h, math.clamp(s * 0.25, 0, 0.30), 0.27)
+		Theme.AbstractLine = Color3.fromHSV(h, math.clamp(s * 0.20, 0, 0.25), 0.045)
+	else
+		Theme.MainBg = Color3.fromRGB(24, 25, 28)
+		Theme.SidebarBg = Color3.fromRGB(20, 21, 24)
+		Theme.PanelBg = Color3.fromRGB(30, 32, 36)
+		Theme.ControlBg = Color3.fromRGB(36, 38, 43)
+		Theme.ControlHover = Color3.fromRGB(44, 47, 53)
+		Theme.InputBg = Color3.fromRGB(22, 23, 26)
+		Theme.Stroke = Color3.fromRGB(52, 55, 62)
+		Theme.AbstractLine = Color3.fromRGB(10, 10, 12)
+	end
+
+	self:ApplyTheme(tweenTime or 0.18)
+	if ConfigState.AutoSave then
+		self:SaveConfig()
+	end
+end
+
+function FavenLib:Log(message, level)
+	local lvl = string.upper(level or "INFO")
+	local stamp = os.date("%H:%M:%S")
+	local line = string.format("[%s] [%s] %s", stamp, lvl, tostring(message))
+	table.insert(LogEntries, line)
+	if #LogEntries > 250 then
+		table.remove(LogEntries, 1)
+	end
+
+	WriteStore(ConfigState.LogFileName, HttpService:JSONEncode(LogEntries))
+
+	for _, listener in ipairs(LogListeners) do
+		pcall(listener, LogEntries, line)
+	end
+end
+
+function FavenLib:GetLogs()
+	return table.clone(LogEntries)
+end
+
+function FavenLib:ClearLogs()
+	table.clear(LogEntries)
+	WriteStore(ConfigState.LogFileName, HttpService:JSONEncode(LogEntries))
+	for _, listener in ipairs(LogListeners) do
+		pcall(listener, LogEntries, nil)
+	end
+end
+
+local function LoadStoredLogs()
+	local raw = ReadStore(ConfigState.LogFileName)
+	if not raw then
+		return
+	end
+	local ok, decoded = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if ok and typeof(decoded) == "table" then
+		LogEntries = decoded
+	end
+end
+
+function FavenLib:SaveConfig(customFile)
+	local targetFile = customFile or ConfigState.FileName
+	local payload = {
+		autoSave = ConfigState.AutoSave,
+		tintSurfaces = ConfigState.TintSurfaces,
+		accent = ColorToTable(Theme.Accent),
+		values = ConfigState.Values,
+	}
+	WriteStore(targetFile, HttpService:JSONEncode(payload))
+	self:Log("Saved config to " .. targetFile, "CFG")
+end
+
+function FavenLib:LoadConfig(customFile)
+	local targetFile = customFile or ConfigState.FileName
+	local raw = ReadStore(targetFile)
+	if not raw then
+		return false
+	end
+	local ok, decoded = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not ok or typeof(decoded) ~= "table" then
+		return false
+	end
+
+	ConfigState.AutoSave = decoded.autoSave ~= false
+	ConfigState.TintSurfaces = decoded.tintSurfaces ~= false
+	ConfigState.Values = typeof(decoded.values) == "table" and decoded.values or {}
+
+	local accent = TableToColor(decoded.accent, Theme.Accent)
+	self:SetAccent(accent, ConfigState.TintSurfaces, 0)
+
+	for key, entry in pairs(ConfigRegistry) do
+		local savedVal = ConfigState.Values[key]
+		if savedVal ~= nil and entry.apply then
+			pcall(entry.apply, savedVal)
+		end
+	end
+
+	self:Log("Loaded config from " .. targetFile, "CFG")
+	return true
+end
+
+local function RegisterConfigItem(key, applyFn)
+	if not key or key == "" then
+		return
+	end
+	ConfigRegistry[key] = { apply = applyFn }
+	if ConfigState.Values[key] ~= nil and applyFn then
+		pcall(applyFn, ConfigState.Values[key])
+	end
+end
+
+local function SetConfigValue(key, value)
+	if not key or key == "" then
+		return
+	end
+	ConfigState.Values[key] = value
+	if ConfigState.AutoSave then
+		FavenLib:SaveConfig()
+	end
+end
+
+LoadStoredLogs()
 
 -- User Info Persistence
 local userinfo = {}
-pcall(function()
-	if isfile and isfile("favenlib_info.json") then
-		userinfo = HttpService:JSONDecode(readfile("favenlib_info.json"))
+do
+	local raw = ReadStore("favenlib_info.json")
+	if raw then
+		pcall(function()
+			userinfo = HttpService:JSONDecode(raw)
+		end)
 	end
-end)
+end
 
 local pfp = userinfo["pfp"] or ("https://www.roblox.com/headshot-thumbnail/image?userId=" .. LocalPlayer.UserId .. "&width=420&height=420&format=png")
 local user = userinfo["user"] or LocalPlayer.Name
 local tag = userinfo["tag"] or tostring(math.random(1000, 9999))
 
 local function SaveInfo()
-	pcall(function()
-		if writefile then
-			userinfo["pfp"] = pfp
-			userinfo["user"] = user
-			userinfo["tag"] = tag
-			writefile("favenlib_info.json", HttpService:JSONEncode(userinfo))
-		end
-	end)
+	userinfo["pfp"] = pfp
+	userinfo["user"] = user
+	userinfo["tag"] = tag
+	WriteStore("favenlib_info.json", HttpService:JSONEncode(userinfo))
 end
 
--- Procedural Black Abstract Line Generator
 local function ApplyAbstractLines(parentFrame, lineCount, seedOffset)
 	local PatternHolder = Instance.new("Frame")
 	PatternHolder.Name = "AbstractLines"
@@ -71,6 +327,7 @@ local function ApplyAbstractLines(parentFrame, lineCount, seedOffset)
 		Line.BackgroundTransparency = rng:NextNumber(0.25, 0.65)
 		Line.BorderSizePixel = 0
 		Line.ZIndex = 0
+		FavenLib:BindTheme(Line, "BackgroundColor3", "AbstractLine", 0.18)
 
 		local thickness = rng:NextInteger(1, 3)
 		local length = rng:NextNumber(1.1, 1.8)
@@ -79,7 +336,6 @@ local function ApplyAbstractLines(parentFrame, lineCount, seedOffset)
 		Line.Rotation = rng:NextNumber(-65, 65)
 	end
 
-	-- Subtle Geometric Accent Polygon/Ring Outline
 	local Ring = Instance.new("Frame")
 	Ring.Name = "AbstractRing"
 	Ring.Parent = PatternHolder
@@ -98,11 +354,11 @@ local function ApplyAbstractLines(parentFrame, lineCount, seedOffset)
 	RingStroke.Thickness = 2
 	RingStroke.Transparency = 0.45
 	RingStroke.Parent = Ring
+	FavenLib:BindTheme(RingStroke, "Color", "AbstractLine", 0.18)
 
 	return PatternHolder
 end
 
--- Safe Dragging (Topbar only)
 local function MakeDraggable(topbarObject, targetObject)
 	local dragging = false
 	local dragInput = nil
@@ -142,7 +398,6 @@ local function MakeDraggable(topbarObject, targetObject)
 	end)
 end
 
--- Clean up old instance if re-executed
 local GuiParent = (gethui and gethui()) or CoreGui
 if GuiParent:FindFirstChild("faven.lua") then
 	GuiParent:FindFirstChild("faven.lua"):Destroy()
@@ -185,6 +440,7 @@ function FavenLib:Window(titleText)
 	MainFrame.ClipsDescendants = true
 	MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
 	MainFrame.Size = UDim2.new(0, 685, 0, 405)
+	FavenLib:BindTheme(MainFrame, "BackgroundColor3", "MainBg", 0.18)
 
 	MainCorner.CornerRadius = UDim.new(0, 8)
 	MainCorner.Parent = MainFrame
@@ -192,8 +448,8 @@ function FavenLib:Window(titleText)
 	MainStroke.Color = Theme.Stroke
 	MainStroke.Thickness = 1
 	MainStroke.Parent = MainFrame
+	FavenLib:BindTheme(MainStroke, "Color", "Stroke", 0.18)
 
-	-- Abstract Black Lines on Main Background
 	ApplyAbstractLines(MainFrame, 18, 10)
 
 	TopFrame.Name = "TopFrame"
@@ -203,6 +459,7 @@ function FavenLib:Window(titleText)
 	TopFrame.BorderSizePixel = 0
 	TopFrame.Size = UDim2.new(1, 0, 0, 26)
 	TopFrame.ZIndex = 2
+	FavenLib:BindTheme(TopFrame, "BackgroundColor3", "SidebarBg", 0.18)
 
 	TopDivider.Name = "TopDivider"
 	TopDivider.Parent = TopFrame
@@ -211,6 +468,7 @@ function FavenLib:Window(titleText)
 	TopDivider.Position = UDim2.new(0, 0, 1, -1)
 	TopDivider.Size = UDim2.new(1, 0, 0, 1)
 	TopDivider.ZIndex = 3
+	FavenLib:BindTheme(TopDivider, "BackgroundColor3", "AbstractLine", 0.18)
 
 	TopFrameHolder.Name = "TopFrameHolder"
 	TopFrameHolder.Parent = MainFrame
@@ -230,6 +488,7 @@ function FavenLib:Window(titleText)
 	Title.TextSize = 13
 	Title.TextXAlignment = Enum.TextXAlignment.Left
 	Title.ZIndex = 3
+	FavenLib:BindTheme(Title, "TextColor3", "TextPrimary", 0.18)
 
 	CloseBtn.Name = "CloseBtn"
 	CloseBtn.Parent = TopFrame
@@ -250,6 +509,7 @@ function FavenLib:Window(titleText)
 	CloseIcon.Image = "http://www.roblox.com/asset/?id=6035047409"
 	CloseIcon.ImageColor3 = Theme.TextSecondary
 	CloseIcon.ZIndex = 3
+	FavenLib:BindTheme(CloseIcon, "ImageColor3", "TextSecondary", 0.18)
 
 	MinimizeBtn.Name = "MinimizeBtn"
 	MinimizeBtn.Parent = TopFrame
@@ -270,6 +530,7 @@ function FavenLib:Window(titleText)
 	MinimizeIcon.Image = "http://www.roblox.com/asset/?id=6035067836"
 	MinimizeIcon.ImageColor3 = Theme.TextSecondary
 	MinimizeIcon.ZIndex = 3
+	FavenLib:BindTheme(MinimizeIcon, "ImageColor3", "TextSecondary", 0.18)
 
 	CloseBtn.MouseEnter:Connect(function()
 		CloseBtn.BackgroundTransparency = 0
@@ -281,7 +542,8 @@ function FavenLib:Window(titleText)
 		CloseIcon.ImageColor3 = Theme.TextSecondary
 	end)
 	CloseBtn.MouseButton1Click:Connect(function()
-		TweenService:Create(MainFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = UDim2.new(0, 0, 0, 0)}):Play()
+		FavenLib:Log("UI closed by user", "UI")
+		TweenService:Create(MainFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = UDim2.new(0, 0, 0, 0) }):Play()
 		task.wait(0.25)
 		FavenGui:Destroy()
 	end)
@@ -298,13 +560,12 @@ function FavenLib:Window(titleText)
 	MinimizeBtn.MouseButton1Click:Connect(function()
 		minimized = not minimized
 		local targetSize = minimized and UDim2.new(0, 685, 0, 26) or UDim2.new(0, 685, 0, 405)
-		TweenService:Create(MainFrame, TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = targetSize}):Play()
+		TweenService:Create(MainFrame, TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = targetSize }):Play()
 	end)
 
 	ServersHolder.Name = "ServersHolder"
 	ServersHolder.Parent = TopFrameHolder
 
-	-- Left Server Rail
 	ServersHoldFrame.Name = "ServersHoldFrame"
 	ServersHoldFrame.Parent = TopFrameHolder
 	ServersHoldFrame.BackgroundColor3 = Theme.SidebarBg
@@ -312,6 +573,7 @@ function FavenLib:Window(titleText)
 	ServersHoldFrame.BorderSizePixel = 0
 	ServersHoldFrame.Size = UDim2.new(0, 70, 1, 0)
 	ServersHoldFrame.ZIndex = 2
+	FavenLib:BindTheme(ServersHoldFrame, "BackgroundColor3", "SidebarBg", 0.18)
 
 	ServersHold.Name = "ServersHold"
 	ServersHold.Parent = ServersHoldFrame
@@ -350,10 +612,12 @@ function FavenLib:Window(titleText)
 	Userpad.Position = UDim2.new(0, 70, 1, -46)
 	Userpad.Size = UDim2.new(0, 180, 0, 46)
 	Userpad.ZIndex = 4
+	FavenLib:BindTheme(Userpad, "BackgroundColor3", "SidebarBg", 0.18)
 
 	UserpadStroke.Color = Theme.AbstractLine
 	UserpadStroke.Thickness = 1
 	UserpadStroke.Parent = Userpad
+	FavenLib:BindTheme(UserpadStroke, "Color", "AbstractLine", 0.18)
 
 	UserIcon.Name = "UserIcon"
 	UserIcon.Parent = Userpad
@@ -361,6 +625,7 @@ function FavenLib:Window(titleText)
 	UserIcon.Position = UDim2.new(0, 8, 0.5, -16)
 	UserIcon.Size = UDim2.new(0, 32, 0, 32)
 	UserIcon.ZIndex = 5
+	FavenLib:BindTheme(UserIcon, "BackgroundColor3", "ControlBg", 0.18)
 
 	UserIconCorner.CornerRadius = UDim.new(1, 0)
 	UserIconCorner.Parent = UserIcon
@@ -387,6 +652,7 @@ function FavenLib:Window(titleText)
 	UserName.TextXAlignment = Enum.TextXAlignment.Left
 	UserName.ClipsDescendants = true
 	UserName.ZIndex = 5
+	FavenLib:BindTheme(UserName, "TextColor3", "TextPrimary", 0.18)
 
 	UserTag.Name = "UserTag"
 	UserTag.Parent = Userpad
@@ -399,6 +665,7 @@ function FavenLib:Window(titleText)
 	UserTag.TextSize = 12
 	UserTag.TextXAlignment = Enum.TextXAlignment.Left
 	UserTag.ZIndex = 5
+	FavenLib:BindTheme(UserTag, "TextColor3", "TextSecondary", 0.18)
 
 	SettingsOpenBtn.Name = "SettingsOpenBtn"
 	SettingsOpenBtn.Parent = Userpad
@@ -414,6 +681,7 @@ function FavenLib:Window(titleText)
 	SettingsOpenBtnIco.Image = "http://www.roblox.com/asset/?id=6031280882"
 	SettingsOpenBtnIco.ImageColor3 = Theme.TextSecondary
 	SettingsOpenBtnIco.ZIndex = 5
+	FavenLib:BindTheme(SettingsOpenBtnIco, "ImageColor3", "TextSecondary", 0.18)
 
 	-- Settings Overlay
 	local SettingsFrame = Instance.new("Frame")
@@ -426,26 +694,11 @@ function FavenLib:Window(titleText)
 	local EscHint = Instance.new("TextLabel")
 	local LeftFrame = Instance.new("Frame")
 	local SettingsTitle = Instance.new("TextLabel")
-	local MyAccountBtn = Instance.new("TextButton")
-	local MyAccountBtnCorner = Instance.new("UICorner")
-	local MyAccountBtnTitle = Instance.new("TextLabel")
+	local ProfileTabBtn = Instance.new("TextButton")
+	local ThemeTabBtn = Instance.new("TextButton")
+	local LogsTabBtn = Instance.new("TextButton")
 	local HubInfo = Instance.new("TextLabel")
 	local CurrentSettingOpen = Instance.new("TextLabel")
-	local UserPanel = Instance.new("Frame")
-	local UserPanelCorner = Instance.new("UICorner")
-	local UserPanelStroke = Instance.new("UIStroke")
-	local UserPanelUserIcon = Instance.new("TextButton")
-	local UserPanelUserIconCorner = Instance.new("UICorner")
-	local UserPanelUserImage = Instance.new("ImageLabel")
-	local UserPanelUserImageCorner = Instance.new("UICorner")
-	local UserPanelUser = Instance.new("TextLabel")
-	local UserPanelTag = Instance.new("TextLabel")
-	local UserSettingsPad = Instance.new("Frame")
-	local UserSettingsPadCorner = Instance.new("UICorner")
-	local UsernameLabel = Instance.new("TextLabel")
-	local UsernameValue = Instance.new("TextLabel")
-	local EditBtn = Instance.new("TextButton")
-	local EditBtnCorner = Instance.new("UICorner")
 
 	SettingsFrame.Name = "SettingsFrame"
 	SettingsFrame.Parent = MainFrame
@@ -461,6 +714,7 @@ function FavenLib:Window(titleText)
 	Settings.BorderSizePixel = 0
 	Settings.Size = UDim2.new(1, 0, 1, 0)
 	Settings.ZIndex = 10
+	FavenLib:BindTheme(Settings, "BackgroundColor3", "MainBg", 0.18)
 
 	ApplyAbstractLines(Settings, 14, 99)
 
@@ -479,6 +733,7 @@ function FavenLib:Window(titleText)
 	LeftFrame.BorderSizePixel = 0
 	LeftFrame.Size = UDim2.new(0, 210, 1, 0)
 	LeftFrame.ZIndex = 11
+	FavenLib:BindTheme(LeftFrame, "BackgroundColor3", "SidebarBg", 0.18)
 
 	SettingsTitle.Parent = LeftFrame
 	SettingsTitle.BackgroundTransparency = 1
@@ -490,50 +745,51 @@ function FavenLib:Window(titleText)
 	SettingsTitle.TextSize = 11
 	SettingsTitle.TextXAlignment = Enum.TextXAlignment.Left
 	SettingsTitle.ZIndex = 12
+	FavenLib:BindTheme(SettingsTitle, "TextColor3", "TextSecondary", 0.18)
 
-	MyAccountBtn.Parent = LeftFrame
-	MyAccountBtn.BackgroundColor3 = Theme.ControlBg
-	MyAccountBtn.Position = UDim2.new(0, 18, 0, 44)
-	MyAccountBtn.Size = UDim2.new(0, 174, 0, 32)
-	MyAccountBtn.Text = ""
-	MyAccountBtn.AutoButtonColor = false
-	MyAccountBtn.ZIndex = 12
+	local function MakeSettingsTab(btn, yPos, text)
+		btn.Parent = LeftFrame
+		btn.BackgroundColor3 = Theme.ControlBg
+		btn.Position = UDim2.new(0, 18, 0, yPos)
+		btn.Size = UDim2.new(0, 174, 0, 32)
+		btn.Font = Enum.Font.GothamSemibold
+		btn.Text = "  " .. text
+		btn.TextColor3 = Theme.TextPrimary
+		btn.TextSize = 13
+		btn.TextXAlignment = Enum.TextXAlignment.Left
+		btn.AutoButtonColor = false
+		btn.ZIndex = 12
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+		FavenLib:BindTheme(btn, "TextColor3", "TextPrimary", 0.18)
+	end
 
-	MyAccountBtnCorner.CornerRadius = UDim.new(0, 5)
-	MyAccountBtnCorner.Parent = MyAccountBtn
-
-	MyAccountBtnTitle.Parent = MyAccountBtn
-	MyAccountBtnTitle.BackgroundTransparency = 1
-	MyAccountBtnTitle.Position = UDim2.new(0, 12, 0, 0)
-	MyAccountBtnTitle.Size = UDim2.new(1, -12, 1, 0)
-	MyAccountBtnTitle.Font = Enum.Font.GothamSemibold
-	MyAccountBtnTitle.Text = "Profile & Identity"
-	MyAccountBtnTitle.TextColor3 = Theme.TextPrimary
-	MyAccountBtnTitle.TextSize = 13
-	MyAccountBtnTitle.TextXAlignment = Enum.TextXAlignment.Left
-	MyAccountBtnTitle.ZIndex = 13
+	MakeSettingsTab(ProfileTabBtn, 48, "Profile & Identity")
+	MakeSettingsTab(ThemeTabBtn, 86, "Theme & Configs")
+	MakeSettingsTab(LogsTabBtn, 124, "Activity Logs")
 
 	HubInfo.Parent = LeftFrame
 	HubInfo.BackgroundTransparency = 1
 	HubInfo.Position = UDim2.new(0, 24, 1, -55)
 	HubInfo.Size = UDim2.new(0, 165, 0, 40)
 	HubInfo.Font = Enum.Font.Gotham
-	HubInfo.Text = "FavenLib v2.0\nfaven.lua // Roblox Luau"
+	HubInfo.Text = "FavenLib v2.5\nfaven.lua // Luau"
 	HubInfo.TextColor3 = Theme.TextSecondary
 	HubInfo.TextSize = 12
 	HubInfo.TextXAlignment = Enum.TextXAlignment.Left
 	HubInfo.ZIndex = 12
+	FavenLib:BindTheme(HubInfo, "TextColor3", "TextSecondary", 0.18)
 
 	CurrentSettingOpen.Parent = SettingsHolder
 	CurrentSettingOpen.BackgroundTransparency = 1
 	CurrentSettingOpen.Position = UDim2.new(0, 235, 0, 20)
-	CurrentSettingOpen.Size = UDim2.new(0, 200, 0, 20)
+	CurrentSettingOpen.Size = UDim2.new(0, 240, 0, 20)
 	CurrentSettingOpen.Font = Enum.Font.GothamBold
 	CurrentSettingOpen.Text = "PROFILE & IDENTITY"
 	CurrentSettingOpen.TextColor3 = Theme.TextPrimary
 	CurrentSettingOpen.TextSize = 14
 	CurrentSettingOpen.TextXAlignment = Enum.TextXAlignment.Left
 	CurrentSettingOpen.ZIndex = 12
+	FavenLib:BindTheme(CurrentSettingOpen, "TextColor3", "TextPrimary", 0.18)
 
 	CloseSettingsBtn.Parent = SettingsHolder
 	CloseSettingsBtn.BackgroundColor3 = Theme.PanelBg
@@ -542,6 +798,7 @@ function FavenLib:Window(titleText)
 	CloseSettingsBtn.Text = ""
 	CloseSettingsBtn.AutoButtonColor = false
 	CloseSettingsBtn.ZIndex = 12
+	FavenLib:BindTheme(CloseSettingsBtn, "BackgroundColor3", "PanelBg", 0.18)
 
 	CloseSettingsBtnCorner.CornerRadius = UDim.new(1, 0)
 	CloseSettingsBtnCorner.Parent = CloseSettingsBtn
@@ -549,6 +806,7 @@ function FavenLib:Window(titleText)
 	CloseSettingsBtnStroke.Color = Theme.Stroke
 	CloseSettingsBtnStroke.Thickness = 1
 	CloseSettingsBtnStroke.Parent = CloseSettingsBtn
+	FavenLib:BindTheme(CloseSettingsBtnStroke, "Color", "Stroke", 0.18)
 
 	CloseSettingsBtnIcon.Parent = CloseSettingsBtn
 	CloseSettingsBtnIcon.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -558,6 +816,7 @@ function FavenLib:Window(titleText)
 	CloseSettingsBtnIcon.Image = "http://www.roblox.com/asset/?id=6035047409"
 	CloseSettingsBtnIcon.ImageColor3 = Theme.TextPrimary
 	CloseSettingsBtnIcon.ZIndex = 13
+	FavenLib:BindTheme(CloseSettingsBtnIcon, "ImageColor3", "TextPrimary", 0.18)
 
 	EscHint.Parent = CloseSettingsBtn
 	EscHint.BackgroundTransparency = 1
@@ -568,106 +827,98 @@ function FavenLib:Window(titleText)
 	EscHint.TextColor3 = Theme.TextSecondary
 	EscHint.TextSize = 10
 	EscHint.ZIndex = 12
+	FavenLib:BindTheme(EscHint, "TextColor3", "TextSecondary", 0.18)
 
-	UserPanel.Parent = SettingsHolder
-	UserPanel.BackgroundColor3 = Theme.PanelBg
-	UserPanel.Position = UDim2.new(0, 235, 0, 52)
-	UserPanel.Size = UDim2.new(0, 380, 0, 165)
+	-- Tab 1: Profile Page
+	local ProfilePage = Instance.new("Frame")
+	ProfilePage.Parent = SettingsHolder
+	ProfilePage.BackgroundTransparency = 1
+	ProfilePage.Position = UDim2.new(0, 235, 0, 52)
+	ProfilePage.Size = UDim2.new(1, -295, 1, -68)
+	ProfilePage.ZIndex = 12
+
+	local UserPanel = Instance.new("Frame")
+	UserPanel.Parent = ProfilePage
+	UserPanel.Size = UDim2.new(1, 0, 0, 165)
 	UserPanel.ZIndex = 12
-
-	UserPanelCorner.CornerRadius = UDim.new(0, 6)
-	UserPanelCorner.Parent = UserPanel
-
-	UserPanelStroke.Color = Theme.Stroke
+	Instance.new("UICorner", UserPanel).CornerRadius = UDim.new(0, 6)
+	local UserPanelStroke = Instance.new("UIStroke", UserPanel)
 	UserPanelStroke.Thickness = 1
-	UserPanelStroke.Parent = UserPanel
+	FavenLib:BindTheme(UserPanel, "BackgroundColor3", "PanelBg", 0.18)
+	FavenLib:BindTheme(UserPanelStroke, "Color", "Stroke", 0.18)
 
+	local UserPanelUserIcon = Instance.new("Frame")
 	UserPanelUserIcon.Parent = UserPanel
-	UserPanelUserIcon.BackgroundColor3 = Theme.ControlBg
 	UserPanelUserIcon.Position = UDim2.new(0, 16, 0, 16)
 	UserPanelUserIcon.Size = UDim2.new(0, 64, 0, 64)
-	UserPanelUserIcon.Text = ""
-	UserPanelUserIcon.AutoButtonColor = false
 	UserPanelUserIcon.ZIndex = 13
+	Instance.new("UICorner", UserPanelUserIcon).CornerRadius = UDim.new(1, 0)
+	FavenLib:BindTheme(UserPanelUserIcon, "BackgroundColor3", "ControlBg", 0.18)
 
-	UserPanelUserIconCorner.CornerRadius = UDim.new(1, 0)
-	UserPanelUserIconCorner.Parent = UserPanelUserIcon
-
+	local UserPanelUserImage = Instance.new("ImageLabel")
 	UserPanelUserImage.Parent = UserPanelUserIcon
 	UserPanelUserImage.BackgroundTransparency = 1
 	UserPanelUserImage.Size = UDim2.new(1, 0, 1, 0)
 	UserPanelUserImage.Image = pfp
 	UserPanelUserImage.ZIndex = 14
+	Instance.new("UICorner", UserPanelUserImage).CornerRadius = UDim.new(1, 0)
 
-	UserPanelUserImageCorner.CornerRadius = UDim.new(1, 0)
-	UserPanelUserImageCorner.Parent = UserPanelUserImage
-
+	local UserPanelUser = Instance.new("TextLabel")
 	UserPanelUser.Parent = UserPanel
 	UserPanelUser.BackgroundTransparency = 1
 	UserPanelUser.Position = UDim2.new(0, 92, 0, 26)
 	UserPanelUser.Size = UDim2.new(0, 260, 0, 22)
 	UserPanelUser.Font = Enum.Font.GothamBold
 	UserPanelUser.Text = user
-	UserPanelUser.TextColor3 = Theme.TextPrimary
 	UserPanelUser.TextSize = 17
 	UserPanelUser.TextXAlignment = Enum.TextXAlignment.Left
 	UserPanelUser.ZIndex = 13
+	FavenLib:BindTheme(UserPanelUser, "TextColor3", "TextPrimary", 0.18)
 
+	local UserPanelTag = Instance.new("TextLabel")
 	UserPanelTag.Parent = UserPanel
 	UserPanelTag.BackgroundTransparency = 1
 	UserPanelTag.Position = UDim2.new(0, 92, 0, 48)
 	UserPanelTag.Size = UDim2.new(0, 120, 0, 18)
 	UserPanelTag.Font = Enum.Font.Gotham
 	UserPanelTag.Text = "#" .. tag
-	UserPanelTag.TextColor3 = Theme.TextSecondary
 	UserPanelTag.TextSize = 14
 	UserPanelTag.TextXAlignment = Enum.TextXAlignment.Left
 	UserPanelTag.ZIndex = 13
+	FavenLib:BindTheme(UserPanelTag, "TextColor3", "TextSecondary", 0.18)
 
+	local UserSettingsPad = Instance.new("Frame")
 	UserSettingsPad.Parent = UserPanel
-	UserSettingsPad.BackgroundColor3 = Theme.ControlBg
 	UserSettingsPad.Position = UDim2.new(0, 14, 0, 94)
 	UserSettingsPad.Size = UDim2.new(1, -28, 0, 56)
 	UserSettingsPad.ZIndex = 13
+	Instance.new("UICorner", UserSettingsPad).CornerRadius = UDim.new(0, 5)
+	FavenLib:BindTheme(UserSettingsPad, "BackgroundColor3", "ControlBg", 0.18)
 
-	UserSettingsPadCorner.CornerRadius = UDim.new(0, 5)
-	UserSettingsPadCorner.Parent = UserSettingsPad
-
-	UsernameLabel.Parent = UserSettingsPad
-	UsernameLabel.BackgroundTransparency = 1
-	UsernameLabel.Position = UDim2.new(0, 12, 0, 8)
-	UsernameLabel.Size = UDim2.new(0, 150, 0, 14)
-	UsernameLabel.Font = Enum.Font.GothamBold
-	UsernameLabel.Text = "DISPLAY ALIAS"
-	UsernameLabel.TextColor3 = Theme.TextSecondary
-	UsernameLabel.TextSize = 10
-	UsernameLabel.TextXAlignment = Enum.TextXAlignment.Left
-	UsernameLabel.ZIndex = 14
-
+	local UsernameValue = Instance.new("TextLabel")
 	UsernameValue.Parent = UserSettingsPad
 	UsernameValue.BackgroundTransparency = 1
-	UsernameValue.Position = UDim2.new(0, 12, 0, 25)
-	UsernameValue.Size = UDim2.new(0, 230, 0, 20)
+	UsernameValue.Position = UDim2.new(0, 12, 0, 16)
+	UsernameValue.Size = UDim2.new(0, 230, 0, 24)
 	UsernameValue.Font = Enum.Font.GothamSemibold
 	UsernameValue.Text = user .. " #" .. tag
-	UsernameValue.TextColor3 = Theme.TextPrimary
 	UsernameValue.TextSize = 13
 	UsernameValue.TextXAlignment = Enum.TextXAlignment.Left
 	UsernameValue.ZIndex = 14
+	FavenLib:BindTheme(UsernameValue, "TextColor3", "TextPrimary", 0.18)
 
+	local EditBtn = Instance.new("TextButton")
 	EditBtn.Parent = UserSettingsPad
-	EditBtn.BackgroundColor3 = Theme.Accent
 	EditBtn.Position = UDim2.new(1, -72, 0.5, -14)
 	EditBtn.Size = UDim2.new(0, 60, 0, 28)
 	EditBtn.Font = Enum.Font.GothamBold
 	EditBtn.Text = "Reset"
-	EditBtn.TextColor3 = Theme.MainBg
 	EditBtn.TextSize = 12
 	EditBtn.AutoButtonColor = false
 	EditBtn.ZIndex = 14
-
-	EditBtnCorner.CornerRadius = UDim.new(0, 4)
-	EditBtnCorner.Parent = EditBtn
+	Instance.new("UICorner", EditBtn).CornerRadius = UDim.new(0, 4)
+	FavenLib:BindTheme(EditBtn, "BackgroundColor3", "Accent", 0.18)
+	FavenLib:BindTheme(EditBtn, "TextColor3", "MainBg", 0.18)
 
 	EditBtn.MouseButton1Click:Connect(function()
 		user = LocalPlayer.Name
@@ -681,7 +932,278 @@ function FavenLib:Window(titleText)
 		UserPanelUserImage.Image = pfp
 		UsernameValue.Text = user .. " #" .. tag
 		SaveInfo()
+		FavenLib:Log("Reset profile identity", "UI")
 	end)
+
+	-- Tab 2: Theme & Configs Page
+	local ThemePage = Instance.new("Frame")
+	ThemePage.Parent = SettingsHolder
+	ThemePage.BackgroundTransparency = 1
+	ThemePage.Position = UDim2.new(0, 235, 0, 52)
+	ThemePage.Size = UDim2.new(1, -295, 1, -68)
+	ThemePage.Visible = false
+	ThemePage.ZIndex = 12
+
+	local ThemeCard = Instance.new("Frame")
+	ThemeCard.Parent = ThemePage
+	ThemeCard.Size = UDim2.new(1, 0, 0, 152)
+	ThemeCard.ZIndex = 12
+	Instance.new("UICorner", ThemeCard).CornerRadius = UDim.new(0, 6)
+	local ThemeCardStroke = Instance.new("UIStroke", ThemeCard)
+	ThemeCardStroke.Thickness = 1
+	FavenLib:BindTheme(ThemeCard, "BackgroundColor3", "PanelBg", 0.18)
+	FavenLib:BindTheme(ThemeCardStroke, "Color", "Stroke", 0.18)
+
+	local ThemeLabel = Instance.new("TextLabel")
+	ThemeLabel.Parent = ThemeCard
+	ThemeLabel.BackgroundTransparency = 1
+	ThemeLabel.Position = UDim2.new(0, 14, 0, 10)
+	ThemeLabel.Size = UDim2.new(0, 200, 0, 20)
+	ThemeLabel.Font = Enum.Font.GothamBold
+	ThemeLabel.Text = "UI ACCENT & TINT"
+	ThemeLabel.TextSize = 12
+	ThemeLabel.TextXAlignment = Enum.TextXAlignment.Left
+	ThemeLabel.ZIndex = 13
+	FavenLib:BindTheme(ThemeLabel, "TextColor3", "TextPrimary", 0.18)
+
+	local TintBtn = Instance.new("TextButton")
+	TintBtn.Parent = ThemeCard
+	TintBtn.Position = UDim2.new(1, -118, 0, 10)
+	TintBtn.Size = UDim2.new(0, 104, 0, 22)
+	TintBtn.Font = Enum.Font.GothamBold
+	TintBtn.Text = ConfigState.TintSurfaces and "Tint BG: ON" or "Tint BG: OFF"
+	TintBtn.TextSize = 11
+	TintBtn.AutoButtonColor = false
+	TintBtn.ZIndex = 13
+	Instance.new("UICorner", TintBtn).CornerRadius = UDim.new(0, 4)
+	FavenLib:BindTheme(TintBtn, "BackgroundColor3", "ControlBg", 0.18)
+	FavenLib:BindTheme(TintBtn, "TextColor3", "TextPrimary", 0.18)
+
+	local presets = {
+		{ "Silver", Color3.fromRGB(220, 224, 230) },
+		{ "Red", Color3.fromRGB(220, 75, 75) },
+		{ "Green", Color3.fromRGB(85, 195, 130) },
+		{ "Blue", Color3.fromRGB(85, 145, 235) },
+		{ "Purple", Color3.fromRGB(165, 105, 235) },
+		{ "Amber", Color3.fromRGB(235, 175, 65) },
+	}
+
+	for i, item in ipairs(presets) do
+		local swatch = Instance.new("TextButton")
+		swatch.Parent = ThemeCard
+		swatch.BackgroundColor3 = item[2]
+		swatch.Position = UDim2.new(0, 14 + ((i - 1) * 60), 0, 42)
+		swatch.Size = UDim2.new(0, 52, 0, 32)
+		swatch.Font = Enum.Font.GothamBold
+		swatch.Text = item[1]
+		swatch.TextColor3 = Color3.fromRGB(20, 21, 24)
+		swatch.TextSize = 10
+		swatch.AutoButtonColor = false
+		swatch.ZIndex = 13
+		Instance.new("UICorner", swatch).CornerRadius = UDim.new(0, 5)
+
+		swatch.MouseButton1Click:Connect(function()
+			FavenLib:SetAccent(item[2], ConfigState.TintSurfaces, 0.2)
+			FavenLib:Log("Theme accent changed to " .. item[1], "UI")
+		end)
+	end
+
+	local HexBox = Instance.new("TextBox")
+	HexBox.Parent = ThemeCard
+	HexBox.Position = UDim2.new(0, 14, 0, 92)
+	HexBox.Size = UDim2.new(0, 140, 0, 34)
+	HexBox.Font = Enum.Font.GothamMedium
+	HexBox.PlaceholderText = "#RRGGBB"
+	HexBox.Text = ""
+	HexBox.TextSize = 12
+	HexBox.ZIndex = 13
+	Instance.new("UICorner", HexBox).CornerRadius = UDim.new(0, 4)
+	FavenLib:BindTheme(HexBox, "BackgroundColor3", "InputBg", 0.18)
+	FavenLib:BindTheme(HexBox, "TextColor3", "TextPrimary", 0.18)
+
+	HexBox.FocusLost:Connect(function(enter)
+		if not enter then
+			return
+		end
+		local hex = HexBox.Text:gsub("#", ""):gsub("%s+", "")
+		if #hex == 6 then
+			local r = tonumber(hex:sub(1, 2), 16)
+			local g = tonumber(hex:sub(3, 4), 16)
+			local b = tonumber(hex:sub(5, 6), 16)
+			if r and g and b then
+				local col = Color3.fromRGB(r, g, b)
+				FavenLib:SetAccent(col, ConfigState.TintSurfaces, 0.2)
+				FavenLib:Log("Applied custom hex #" .. hex, "UI")
+			end
+		end
+	end)
+
+	TintBtn.MouseButton1Click:Connect(function()
+		ConfigState.TintSurfaces = not ConfigState.TintSurfaces
+		TintBtn.Text = ConfigState.TintSurfaces and "Tint BG: ON" or "Tint BG: OFF"
+		FavenLib:SetAccent(Theme.Accent, ConfigState.TintSurfaces, 0.2)
+	end)
+
+	local ConfigCard = Instance.new("Frame")
+	ConfigCard.Parent = ThemePage
+	ConfigCard.Position = UDim2.new(0, 0, 0, 166)
+	ConfigCard.Size = UDim2.new(1, 0, 0, 94)
+	ConfigCard.ZIndex = 12
+	Instance.new("UICorner", ConfigCard).CornerRadius = UDim.new(0, 6)
+	local ConfigStroke = Instance.new("UIStroke", ConfigCard)
+	ConfigStroke.Thickness = 1
+	FavenLib:BindTheme(ConfigCard, "BackgroundColor3", "PanelBg", 0.18)
+	FavenLib:BindTheme(ConfigStroke, "Color", "Stroke", 0.18)
+
+	local SaveBtn = Instance.new("TextButton")
+	SaveBtn.Parent = ConfigCard
+	SaveBtn.Position = UDim2.new(0, 14, 0, 16)
+	SaveBtn.Size = UDim2.new(0, 110, 0, 30)
+	SaveBtn.Font = Enum.Font.GothamBold
+	SaveBtn.Text = "Save Config"
+	SaveBtn.TextSize = 12
+	SaveBtn.AutoButtonColor = false
+	SaveBtn.ZIndex = 13
+	Instance.new("UICorner", SaveBtn).CornerRadius = UDim.new(0, 4)
+	FavenLib:BindTheme(SaveBtn, "BackgroundColor3", "Accent", 0.18)
+	FavenLib:BindTheme(SaveBtn, "TextColor3", "MainBg", 0.18)
+
+	local LoadBtn = Instance.new("TextButton")
+	LoadBtn.Parent = ConfigCard
+	LoadBtn.Position = UDim2.new(0, 134, 0, 16)
+	LoadBtn.Size = UDim2.new(0, 110, 0, 30)
+	LoadBtn.Font = Enum.Font.GothamBold
+	LoadBtn.Text = "Load Config"
+	LoadBtn.TextSize = 12
+	LoadBtn.AutoButtonColor = false
+	LoadBtn.ZIndex = 13
+	Instance.new("UICorner", LoadBtn).CornerRadius = UDim.new(0, 4)
+	FavenLib:BindTheme(LoadBtn, "BackgroundColor3", "ControlBg", 0.18)
+	FavenLib:BindTheme(LoadBtn, "TextColor3", "TextPrimary", 0.18)
+
+	local AutoSaveBtn = Instance.new("TextButton")
+	AutoSaveBtn.Parent = ConfigCard
+	AutoSaveBtn.Position = UDim2.new(0, 254, 0, 16)
+	AutoSaveBtn.Size = UDim2.new(0, 112, 0, 30)
+	AutoSaveBtn.Font = Enum.Font.GothamBold
+	AutoSaveBtn.Text = ConfigState.AutoSave and "AutoSave: ON" or "AutoSave: OFF"
+	AutoSaveBtn.TextSize = 11
+	AutoSaveBtn.AutoButtonColor = false
+	AutoSaveBtn.ZIndex = 13
+	Instance.new("UICorner", AutoSaveBtn).CornerRadius = UDim.new(0, 4)
+	FavenLib:BindTheme(AutoSaveBtn, "BackgroundColor3", "ControlBg", 0.18)
+	FavenLib:BindTheme(AutoSaveBtn, "TextColor3", "TextPrimary", 0.18)
+
+	SaveBtn.MouseButton1Click:Connect(function()
+		FavenLib:SaveConfig()
+	end)
+	LoadBtn.MouseButton1Click:Connect(function()
+		FavenLib:LoadConfig()
+		TintBtn.Text = ConfigState.TintSurfaces and "Tint BG: ON" or "Tint BG: OFF"
+		AutoSaveBtn.Text = ConfigState.AutoSave and "AutoSave: ON" or "AutoSave: OFF"
+	end)
+	AutoSaveBtn.MouseButton1Click:Connect(function()
+		ConfigState.AutoSave = not ConfigState.AutoSave
+		AutoSaveBtn.Text = ConfigState.AutoSave and "AutoSave: ON" or "AutoSave: OFF"
+		FavenLib:SaveConfig()
+	end)
+
+	-- Tab 3: Activity Logs Page
+	local LogsPage = Instance.new("Frame")
+	LogsPage.Parent = SettingsHolder
+	LogsPage.BackgroundTransparency = 1
+	LogsPage.Position = UDim2.new(0, 235, 0, 52)
+	LogsPage.Size = UDim2.new(1, -295, 1, -68)
+	LogsPage.Visible = false
+	LogsPage.ZIndex = 12
+
+	local LogsBox = Instance.new("ScrollingFrame")
+	LogsBox.Parent = LogsPage
+	LogsBox.Size = UDim2.new(1, 0, 1, -42)
+	LogsBox.ScrollBarThickness = 4
+	LogsBox.CanvasSize = UDim2.new(0, 0, 0, 0)
+	LogsBox.ZIndex = 12
+	Instance.new("UICorner", LogsBox).CornerRadius = UDim.new(0, 6)
+	FavenLib:BindTheme(LogsBox, "BackgroundColor3", "InputBg", 0.18)
+	FavenLib:BindTheme(LogsBox, "ScrollBarImageColor3", "Stroke", 0.18)
+
+	local LogsText = Instance.new("TextLabel")
+	LogsText.Parent = LogsBox
+	LogsText.BackgroundTransparency = 1
+	LogsText.Position = UDim2.new(0, 10, 0, 8)
+	LogsText.Size = UDim2.new(1, -20, 0, 20)
+	LogsText.Font = Enum.Font.Code
+	LogsText.Text = ""
+	LogsText.TextSize = 11
+	LogsText.TextXAlignment = Enum.TextXAlignment.Left
+	LogsText.TextYAlignment = Enum.TextYAlignment.Top
+	LogsText.TextWrapped = true
+	LogsText.ZIndex = 13
+	FavenLib:BindTheme(LogsText, "TextColor3", "TextPrimary", 0.18)
+
+	local ClearLogsBtn = Instance.new("TextButton")
+	ClearLogsBtn.Parent = LogsPage
+	ClearLogsBtn.Position = UDim2.new(0, 0, 1, -34)
+	ClearLogsBtn.Size = UDim2.new(0, 120, 0, 30)
+	ClearLogsBtn.Font = Enum.Font.GothamBold
+	ClearLogsBtn.Text = "Clear Logs"
+	ClearLogsBtn.TextSize = 12
+	ClearLogsBtn.AutoButtonColor = false
+	ClearLogsBtn.ZIndex = 13
+	Instance.new("UICorner", ClearLogsBtn).CornerRadius = UDim.new(0, 4)
+	FavenLib:BindTheme(ClearLogsBtn, "BackgroundColor3", "ControlBg", 0.18)
+	FavenLib:BindTheme(ClearLogsBtn, "TextColor3", "TextPrimary", 0.18)
+
+	local function RefreshLogsView(entries)
+		local joined = table.concat(entries, "\n")
+		LogsText.Text = joined
+		local lines = math.max(1, #entries)
+		local height = lines * 16 + 16
+		LogsText.Size = UDim2.new(1, -20, 0, height)
+		LogsBox.CanvasSize = UDim2.new(0, 0, 0, height + 10)
+	end
+
+	table.insert(LogListeners, RefreshLogsView)
+	RefreshLogsView(LogEntries)
+
+	ClearLogsBtn.MouseButton1Click:Connect(function()
+		FavenLib:ClearLogs()
+	end)
+
+	local function SelectSettingsTab(activeBtn, page, titleStr)
+		ProfilePage.Visible = (page == ProfilePage)
+		ThemePage.Visible = (page == ThemePage)
+		LogsPage.Visible = (page == LogsPage)
+		CurrentSettingOpen.Text = titleStr
+
+		for _, btn in ipairs({ ProfileTabBtn, ThemeTabBtn, LogsTabBtn }) do
+			local selected = (btn == activeBtn)
+			btn.BackgroundColor3 = selected and Theme.Accent or Theme.ControlBg
+			btn.TextColor3 = selected and Theme.MainBg or Theme.TextPrimary
+		end
+	end
+
+	ProfileTabBtn.MouseButton1Click:Connect(function()
+		SelectSettingsTab(ProfileTabBtn, ProfilePage, "PROFILE & IDENTITY")
+	end)
+	ThemeTabBtn.MouseButton1Click:Connect(function()
+		SelectSettingsTab(ThemeTabBtn, ThemePage, "THEME & CONFIGS")
+	end)
+	LogsTabBtn.MouseButton1Click:Connect(function()
+		SelectSettingsTab(LogsTabBtn, LogsPage, "ACTIVITY LOGS")
+	end)
+
+	FavenLib:OnThemeChanged(function()
+		if ProfilePage.Visible then
+			SelectSettingsTab(ProfileTabBtn, ProfilePage, "PROFILE & IDENTITY")
+		elseif ThemePage.Visible then
+			SelectSettingsTab(ThemeTabBtn, ThemePage, "THEME & CONFIGS")
+		elseif LogsPage.Visible then
+			SelectSettingsTab(LogsTabBtn, LogsPage, "ACTIVITY LOGS")
+		end
+	end)
+
+	SelectSettingsTab(ProfileTabBtn, ProfilePage, "PROFILE & IDENTITY")
 
 	local function CloseSettings()
 		settingsOpened = false
@@ -702,17 +1224,8 @@ function FavenLib:Window(titleText)
 		end
 	end)
 
-	-- Notification Modal
 	function FavenLib:Notification(titleText, descText, btnText)
 		local Overlay = Instance.new("TextButton")
-		local Modal = Instance.new("Frame")
-		local ModalCorner = Instance.new("UICorner")
-		local ModalStroke = Instance.new("UIStroke")
-		local ModalTitle = Instance.new("TextLabel")
-		local ModalDesc = Instance.new("TextLabel")
-		local OkBtn = Instance.new("TextButton")
-		local OkCorner = Instance.new("UICorner")
-
 		Overlay.Name = "NotificationOverlay"
 		Overlay.Parent = MainFrame
 		Overlay.BackgroundColor3 = Color3.fromRGB(8, 8, 10)
@@ -724,57 +1237,56 @@ function FavenLib:Window(titleText)
 		Overlay.AutoButtonColor = false
 		Overlay.ZIndex = 20
 
+		local Modal = Instance.new("Frame")
 		Modal.Parent = Overlay
 		Modal.AnchorPoint = Vector2.new(0.5, 0.5)
-		Modal.BackgroundColor3 = Theme.PanelBg
 		Modal.Position = UDim2.new(0.5, 0, 0.5, 0)
 		Modal.Size = UDim2.new(0, 340, 0, 175)
 		Modal.ClipsDescendants = true
 		Modal.ZIndex = 21
+		Instance.new("UICorner", Modal).CornerRadius = UDim.new(0, 6)
+		local ModalStroke = Instance.new("UIStroke", Modal)
+		ModalStroke.Thickness = 1
+		FavenLib:BindTheme(Modal, "BackgroundColor3", "PanelBg", 0.18)
+		FavenLib:BindTheme(ModalStroke, "Color", "Stroke", 0.18)
 
 		ApplyAbstractLines(Modal, 8, 55)
 
-		ModalCorner.CornerRadius = UDim.new(0, 6)
-		ModalCorner.Parent = Modal
-
-		ModalStroke.Color = Theme.Stroke
-		ModalStroke.Thickness = 1
-		ModalStroke.Parent = Modal
-
+		local ModalTitle = Instance.new("TextLabel")
 		ModalTitle.Parent = Modal
 		ModalTitle.BackgroundTransparency = 1
 		ModalTitle.Position = UDim2.new(0, 16, 0, 14)
 		ModalTitle.Size = UDim2.new(1, -32, 0, 26)
 		ModalTitle.Font = Enum.Font.GothamBold
 		ModalTitle.Text = titleText
-		ModalTitle.TextColor3 = Theme.TextPrimary
 		ModalTitle.TextSize = 18
 		ModalTitle.ZIndex = 22
+		FavenLib:BindTheme(ModalTitle, "TextColor3", "TextPrimary", 0.18)
 
+		local ModalDesc = Instance.new("TextLabel")
 		ModalDesc.Parent = Modal
 		ModalDesc.BackgroundTransparency = 1
 		ModalDesc.Position = UDim2.new(0, 20, 0, 48)
 		ModalDesc.Size = UDim2.new(1, -40, 0, 68)
 		ModalDesc.Font = Enum.Font.Gotham
 		ModalDesc.Text = descText
-		ModalDesc.TextColor3 = Theme.TextSecondary
 		ModalDesc.TextSize = 13
 		ModalDesc.TextWrapped = true
 		ModalDesc.ZIndex = 22
+		FavenLib:BindTheme(ModalDesc, "TextColor3", "TextSecondary", 0.18)
 
+		local OkBtn = Instance.new("TextButton")
 		OkBtn.Parent = Modal
-		OkBtn.BackgroundColor3 = Theme.Accent
 		OkBtn.Position = UDim2.new(0, 16, 1, -42)
 		OkBtn.Size = UDim2.new(1, -32, 0, 28)
 		OkBtn.Font = Enum.Font.GothamBold
 		OkBtn.Text = btnText or "OK"
-		OkBtn.TextColor3 = Theme.MainBg
 		OkBtn.TextSize = 13
 		OkBtn.AutoButtonColor = false
 		OkBtn.ZIndex = 22
-
-		OkCorner.CornerRadius = UDim.new(0, 4)
-		OkCorner.Parent = OkBtn
+		Instance.new("UICorner", OkBtn).CornerRadius = UDim.new(0, 4)
+		FavenLib:BindTheme(OkBtn, "BackgroundColor3", "Accent", 0.18)
+		FavenLib:BindTheme(OkBtn, "TextColor3", "MainBg", 0.18)
 
 		OkBtn.MouseButton1Click:Connect(function()
 			Overlay:Destroy()
@@ -784,17 +1296,13 @@ function FavenLib:Window(titleText)
 	MakeDraggable(TopFrame, MainFrame)
 
 	local ServerHold = {}
+	local ServerList = {}
+
 	function ServerHold:Server(serverName, img)
 		local firstChannel = false
 		local currentChannelToggled = ""
 
 		local Server = Instance.new("TextButton")
-		local ServerBtnCorner = Instance.new("UICorner")
-		local ServerBtnStroke = Instance.new("UIStroke")
-		local ServerIco = Instance.new("ImageLabel")
-		local ServerIndicator = Instance.new("Frame")
-		local ServerIndicatorCorner = Instance.new("UICorner")
-
 		Server.Name = serverName .. "Server"
 		Server.Parent = ServersHold
 		Server.BackgroundColor3 = Theme.ControlBg
@@ -806,14 +1314,18 @@ function FavenLib:Window(titleText)
 		Server.TextSize = 16
 		Server.ZIndex = 3
 
+		local ServerBtnCorner = Instance.new("UICorner")
 		ServerBtnCorner.CornerRadius = UDim.new(1, 0)
 		ServerBtnCorner.Name = "ServerCorner"
 		ServerBtnCorner.Parent = Server
 
+		local ServerBtnStroke = Instance.new("UIStroke")
 		ServerBtnStroke.Color = Theme.Stroke
 		ServerBtnStroke.Thickness = 1
 		ServerBtnStroke.Parent = Server
+		FavenLib:BindTheme(ServerBtnStroke, "Color", "Stroke", 0.18)
 
+		local ServerIco = Instance.new("ImageLabel")
 		ServerIco.Name = "ServerIco"
 		ServerIco.Parent = Server
 		ServerIco.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -823,6 +1335,7 @@ function FavenLib:Window(titleText)
 		ServerIco.Image = ""
 		ServerIco.ZIndex = 4
 
+		local ServerIndicator = Instance.new("Frame")
 		ServerIndicator.Name = "ServerIndicator"
 		ServerIndicator.Parent = Server
 		ServerIndicator.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -830,25 +1343,12 @@ function FavenLib:Window(titleText)
 		ServerIndicator.Position = UDim2.new(0, -8, 0.5, 0)
 		ServerIndicator.Size = UDim2.new(0, 4, 0, 10)
 		ServerIndicator.ZIndex = 4
-
-		ServerIndicatorCorner.CornerRadius = UDim.new(1, 0)
-		ServerIndicatorCorner.Parent = ServerIndicator
+		Instance.new("UICorner", ServerIndicator).CornerRadius = UDim.new(1, 0)
+		FavenLib:BindTheme(ServerIndicator, "BackgroundColor3", "Accent", 0.18)
 
 		ServersHold.CanvasSize = UDim2.new(0, 0, 0, ServersHoldLayout.AbsoluteContentSize.Y)
 
-		-- Server Main Container
 		local ServerFrame = Instance.new("Frame")
-		local ChannelSidebar = Instance.new("Frame")
-		local ServerTitle = Instance.new("TextLabel")
-		local ServerTitleLine = Instance.new("Frame")
-		local ServerChannelHolder = Instance.new("ScrollingFrame")
-		local ServerChannelHolderLayout = Instance.new("UIListLayout")
-		local ChannelHeader = Instance.new("Frame")
-		local ChannelHeaderLine = Instance.new("Frame")
-		local Hashtag = Instance.new("TextLabel")
-		local ChannelTitle = Instance.new("TextLabel")
-		local ChannelContentFrame = Instance.new("Frame")
-
 		ServerFrame.Name = "ServerFrame"
 		ServerFrame.Parent = ServersHolder
 		ServerFrame.BackgroundTransparency = 1
@@ -857,34 +1357,35 @@ function FavenLib:Window(titleText)
 		ServerFrame.Visible = false
 		ServerFrame.ZIndex = 2
 
-		ChannelSidebar.Name = "ChannelSidebar"
+		local ChannelSidebar = Instance.new("Frame")
 		ChannelSidebar.Parent = ServerFrame
-		ChannelSidebar.BackgroundColor3 = Theme.PanelBg
 		ChannelSidebar.BackgroundTransparency = 0.25
 		ChannelSidebar.BorderSizePixel = 0
 		ChannelSidebar.Size = UDim2.new(0, 180, 1, -46)
 		ChannelSidebar.ZIndex = 2
+		FavenLib:BindTheme(ChannelSidebar, "BackgroundColor3", "PanelBg", 0.18)
 
-		ServerTitle.Name = "ServerTitle"
+		local ServerTitle = Instance.new("TextLabel")
 		ServerTitle.Parent = ChannelSidebar
 		ServerTitle.BackgroundTransparency = 1
 		ServerTitle.Position = UDim2.new(0, 14, 0, 0)
 		ServerTitle.Size = UDim2.new(1, -28, 0, 38)
 		ServerTitle.Font = Enum.Font.GothamBold
 		ServerTitle.Text = serverName
-		ServerTitle.TextColor3 = Theme.TextPrimary
 		ServerTitle.TextSize = 14
 		ServerTitle.TextXAlignment = Enum.TextXAlignment.Left
 		ServerTitle.ZIndex = 3
+		FavenLib:BindTheme(ServerTitle, "TextColor3", "TextPrimary", 0.18)
 
+		local ServerTitleLine = Instance.new("Frame")
 		ServerTitleLine.Parent = ChannelSidebar
-		ServerTitleLine.BackgroundColor3 = Theme.AbstractLine
 		ServerTitleLine.BorderSizePixel = 0
 		ServerTitleLine.Position = UDim2.new(0, 0, 0, 38)
 		ServerTitleLine.Size = UDim2.new(1, 0, 0, 1)
 		ServerTitleLine.ZIndex = 3
+		FavenLib:BindTheme(ServerTitleLine, "BackgroundColor3", "AbstractLine", 0.18)
 
-		ServerChannelHolder.Name = "ServerChannelHolder"
+		local ServerChannelHolder = Instance.new("ScrollingFrame")
 		ServerChannelHolder.Parent = ChannelSidebar
 		ServerChannelHolder.Active = true
 		ServerChannelHolder.BackgroundTransparency = 1
@@ -893,51 +1394,55 @@ function FavenLib:Window(titleText)
 		ServerChannelHolder.Size = UDim2.new(1, -16, 1, -52)
 		ServerChannelHolder.CanvasSize = UDim2.new(0, 0, 0, 0)
 		ServerChannelHolder.ScrollBarThickness = 2
-		ServerChannelHolder.ScrollBarImageColor3 = Theme.AbstractLine
 		ServerChannelHolder.ZIndex = 3
+		FavenLib:BindTheme(ServerChannelHolder, "ScrollBarImageColor3", "AbstractLine", 0.18)
 
+		local ServerChannelHolderLayout = Instance.new("UIListLayout")
 		ServerChannelHolderLayout.Parent = ServerChannelHolder
 		ServerChannelHolderLayout.SortOrder = Enum.SortOrder.LayoutOrder
 		ServerChannelHolderLayout.Padding = UDim.new(0, 4)
 
-		ChannelHeader.Name = "ChannelHeader"
+		local ChannelHeader = Instance.new("Frame")
 		ChannelHeader.Parent = ServerFrame
-		ChannelHeader.BackgroundColor3 = Theme.MainBg
 		ChannelHeader.BackgroundTransparency = 0.35
 		ChannelHeader.BorderSizePixel = 0
 		ChannelHeader.Position = UDim2.new(0, 180, 0, 0)
 		ChannelHeader.Size = UDim2.new(1, -180, 0, 38)
 		ChannelHeader.ZIndex = 2
+		FavenLib:BindTheme(ChannelHeader, "BackgroundColor3", "MainBg", 0.18)
 
+		local ChannelHeaderLine = Instance.new("Frame")
 		ChannelHeaderLine.Parent = ChannelHeader
-		ChannelHeaderLine.BackgroundColor3 = Theme.AbstractLine
 		ChannelHeaderLine.BorderSizePixel = 0
 		ChannelHeaderLine.Position = UDim2.new(0, 0, 1, -1)
 		ChannelHeaderLine.Size = UDim2.new(1, 0, 0, 1)
 		ChannelHeaderLine.ZIndex = 3
+		FavenLib:BindTheme(ChannelHeaderLine, "BackgroundColor3", "AbstractLine", 0.18)
 
+		local Hashtag = Instance.new("TextLabel")
 		Hashtag.Parent = ChannelHeader
 		Hashtag.BackgroundTransparency = 1
 		Hashtag.Position = UDim2.new(0, 14, 0, 0)
 		Hashtag.Size = UDim2.new(0, 18, 1, 0)
 		Hashtag.Font = Enum.Font.GothamBold
 		Hashtag.Text = "//"
-		Hashtag.TextColor3 = Theme.TextSecondary
 		Hashtag.TextSize = 15
 		Hashtag.ZIndex = 3
+		FavenLib:BindTheme(Hashtag, "TextColor3", "TextSecondary", 0.18)
 
+		local ChannelTitle = Instance.new("TextLabel")
 		ChannelTitle.Parent = ChannelHeader
 		ChannelTitle.BackgroundTransparency = 1
 		ChannelTitle.Position = UDim2.new(0, 36, 0, 0)
 		ChannelTitle.Size = UDim2.new(1, -48, 1, 0)
 		ChannelTitle.Font = Enum.Font.GothamSemibold
 		ChannelTitle.Text = ""
-		ChannelTitle.TextColor3 = Theme.TextPrimary
 		ChannelTitle.TextSize = 14
 		ChannelTitle.TextXAlignment = Enum.TextXAlignment.Left
 		ChannelTitle.ZIndex = 3
+		FavenLib:BindTheme(ChannelTitle, "TextColor3", "TextPrimary", 0.18)
 
-		ChannelContentFrame.Name = "ChannelContentFrame"
+		local ChannelContentFrame = Instance.new("Frame")
 		ChannelContentFrame.Parent = ServerFrame
 		ChannelContentFrame.BackgroundTransparency = 1
 		ChannelContentFrame.BorderSizePixel = 0
@@ -946,42 +1451,45 @@ function FavenLib:Window(titleText)
 		ChannelContentFrame.Size = UDim2.new(1, -180, 1, -38)
 		ChannelContentFrame.ZIndex = 2
 
+		local entry = { button = Server, frame = ServerFrame }
+		table.insert(ServerList, entry)
+
+		local function SyncServerVisuals()
+			for _, item in ipairs(ServerList) do
+				local active = (currentServerToggled == item.button.Name)
+				item.frame.Visible = active
+				item.button.BackgroundColor3 = active and Theme.Accent or Theme.ControlBg
+				item.button.TextColor3 = active and Theme.MainBg or Theme.TextPrimary
+			end
+		end
+
+		FavenLib:OnThemeChanged(SyncServerVisuals)
+
+		local function ActivateServer()
+			currentServerToggled = Server.Name
+			SyncServerVisuals()
+			for _, item in ipairs(ServerList) do
+				local active = (item.button == Server)
+				TweenService:Create(item.button.ServerCorner, TweenInfo.new(0.2), { CornerRadius = active and UDim.new(0, 12) or UDim.new(1, 0) }):Play()
+				TweenService:Create(item.button.ServerIndicator, TweenInfo.new(0.2), { Size = active and UDim2.new(0, 4, 0, 32) or UDim2.new(0, 4, 0, 10) }):Play()
+			end
+		end
+
 		Server.MouseEnter:Connect(function()
 			if currentServerToggled ~= Server.Name then
-				TweenService:Create(Server, TweenInfo.new(0.2), {BackgroundColor3 = Theme.ControlHover}):Play()
-				TweenService:Create(ServerBtnCorner, TweenInfo.new(0.2), {CornerRadius = UDim.new(0, 12)}):Play()
-				TweenService:Create(ServerIndicator, TweenInfo.new(0.2), {Size = UDim2.new(0, 4, 0, 20)}):Play()
+				Server.BackgroundColor3 = Theme.ControlHover
+				TweenService:Create(ServerBtnCorner, TweenInfo.new(0.2), { CornerRadius = UDim.new(0, 12) }):Play()
+				TweenService:Create(ServerIndicator, TweenInfo.new(0.2), { Size = UDim2.new(0, 4, 0, 20) }):Play()
 			end
 		end)
 
 		Server.MouseLeave:Connect(function()
 			if currentServerToggled ~= Server.Name then
-				TweenService:Create(Server, TweenInfo.new(0.2), {BackgroundColor3 = Theme.ControlBg}):Play()
-				TweenService:Create(ServerBtnCorner, TweenInfo.new(0.2), {CornerRadius = UDim.new(1, 0)}):Play()
-				TweenService:Create(ServerIndicator, TweenInfo.new(0.2), {Size = UDim2.new(0, 4, 0, 10)}):Play()
+				Server.BackgroundColor3 = Theme.ControlBg
+				TweenService:Create(ServerBtnCorner, TweenInfo.new(0.2), { CornerRadius = UDim.new(1, 0) }):Play()
+				TweenService:Create(ServerIndicator, TweenInfo.new(0.2), { Size = UDim2.new(0, 4, 0, 10) }):Play()
 			end
 		end)
-
-		local function ActivateServer()
-			currentServerToggled = Server.Name
-			for _, v in ipairs(ServersHolder:GetChildren()) do
-				if v.Name == "ServerFrame" then
-					v.Visible = false
-				end
-			end
-			ServerFrame.Visible = true
-
-			for _, v in ipairs(ServersHold:GetChildren()) do
-				if v:IsA("TextButton") then
-					TweenService:Create(v, TweenInfo.new(0.2), {BackgroundColor3 = Theme.ControlBg, TextColor3 = Theme.TextPrimary}):Play()
-					TweenService:Create(v.ServerCorner, TweenInfo.new(0.2), {CornerRadius = UDim.new(1, 0)}):Play()
-					TweenService:Create(v.ServerIndicator, TweenInfo.new(0.2), {Size = UDim2.new(0, 4, 0, 10)}):Play()
-				end
-			end
-			TweenService:Create(Server, TweenInfo.new(0.2), {BackgroundColor3 = Theme.Accent, TextColor3 = Theme.MainBg}):Play()
-			TweenService:Create(ServerBtnCorner, TweenInfo.new(0.2), {CornerRadius = UDim.new(0, 12)}):Play()
-			TweenService:Create(ServerIndicator, TweenInfo.new(0.2), {Size = UDim2.new(0, 4, 0, 32)}):Play()
-		end
 
 		Server.MouseButton1Click:Connect(ActivateServer)
 
@@ -999,33 +1507,29 @@ function FavenLib:Window(titleText)
 		local ChannelHold = {}
 		function ChannelHold:Channel(channelName)
 			local ChannelBtn = Instance.new("TextButton")
-			local ChannelBtnCorner = Instance.new("UICorner")
-			local ChannelBtnPrefix = Instance.new("TextLabel")
-			local ChannelBtnTitle = Instance.new("TextLabel")
-
 			ChannelBtn.Name = channelName .. "ChannelBtn"
 			ChannelBtn.Parent = ServerChannelHolder
-			ChannelBtn.BackgroundColor3 = Theme.ControlBg
 			ChannelBtn.BackgroundTransparency = 1
 			ChannelBtn.BorderSizePixel = 0
 			ChannelBtn.Size = UDim2.new(1, 0, 0, 30)
 			ChannelBtn.AutoButtonColor = false
 			ChannelBtn.Text = ""
 			ChannelBtn.ZIndex = 3
+			Instance.new("UICorner", ChannelBtn).CornerRadius = UDim.new(0, 5)
+			FavenLib:BindTheme(ChannelBtn, "BackgroundColor3", "ControlBg", 0.18)
 
-			ChannelBtnCorner.CornerRadius = UDim.new(0, 5)
-			ChannelBtnCorner.Parent = ChannelBtn
-
+			local ChannelBtnPrefix = Instance.new("TextLabel")
 			ChannelBtnPrefix.Parent = ChannelBtn
 			ChannelBtnPrefix.BackgroundTransparency = 1
 			ChannelBtnPrefix.Position = UDim2.new(0, 8, 0, 0)
 			ChannelBtnPrefix.Size = UDim2.new(0, 16, 1, 0)
 			ChannelBtnPrefix.Font = Enum.Font.GothamBold
 			ChannelBtnPrefix.Text = ">"
-			ChannelBtnPrefix.TextColor3 = Theme.TextSecondary
 			ChannelBtnPrefix.TextSize = 13
 			ChannelBtnPrefix.ZIndex = 4
+			FavenLib:BindTheme(ChannelBtnPrefix, "TextColor3", "TextSecondary", 0.18)
 
+			local ChannelBtnTitle = Instance.new("TextLabel")
 			ChannelBtnTitle.Name = "ChannelBtnTitle"
 			ChannelBtnTitle.Parent = ChannelBtn
 			ChannelBtnTitle.BackgroundTransparency = 1
@@ -1033,33 +1537,31 @@ function FavenLib:Window(titleText)
 			ChannelBtnTitle.Size = UDim2.new(1, -30, 1, 0)
 			ChannelBtnTitle.Font = Enum.Font.GothamMedium
 			ChannelBtnTitle.Text = channelName
-			ChannelBtnTitle.TextColor3 = Theme.TextSecondary
 			ChannelBtnTitle.TextSize = 13
 			ChannelBtnTitle.TextXAlignment = Enum.TextXAlignment.Left
 			ChannelBtnTitle.ZIndex = 4
+			FavenLib:BindTheme(ChannelBtnTitle, "TextColor3", "TextSecondary", 0.18)
 
 			ServerChannelHolder.CanvasSize = UDim2.new(0, 0, 0, ServerChannelHolderLayout.AbsoluteContentSize.Y)
 
 			local ChannelHolder = Instance.new("ScrollingFrame")
-			local ChannelHolderLayout = Instance.new("UIListLayout")
-			local ChannelHolderPadding = Instance.new("UIPadding")
-
-			ChannelHolder.Name = "ChannelHolder"
 			ChannelHolder.Parent = ChannelContentFrame
 			ChannelHolder.Active = true
 			ChannelHolder.BackgroundTransparency = 1
 			ChannelHolder.BorderSizePixel = 0
 			ChannelHolder.Size = UDim2.new(1, 0, 1, 0)
 			ChannelHolder.ScrollBarThickness = 4
-			ChannelHolder.ScrollBarImageColor3 = Theme.Stroke
 			ChannelHolder.CanvasSize = UDim2.new(0, 0, 0, 0)
 			ChannelHolder.Visible = false
 			ChannelHolder.ZIndex = 3
+			FavenLib:BindTheme(ChannelHolder, "ScrollBarImageColor3", "Stroke", 0.18)
 
+			local ChannelHolderLayout = Instance.new("UIListLayout")
 			ChannelHolderLayout.Parent = ChannelHolder
 			ChannelHolderLayout.SortOrder = Enum.SortOrder.LayoutOrder
 			ChannelHolderLayout.Padding = UDim.new(0, 7)
 
+			local ChannelHolderPadding = Instance.new("UIPadding")
 			ChannelHolderPadding.Parent = ChannelHolder
 			ChannelHolderPadding.PaddingTop = UDim.new(0, 10)
 			ChannelHolderPadding.PaddingLeft = UDim.new(0, 12)
@@ -1070,23 +1572,9 @@ function FavenLib:Window(titleText)
 				ChannelHolder.CanvasSize = UDim2.new(0, 0, 0, ChannelHolderLayout.AbsoluteContentSize.Y + 24)
 			end
 
-			ChannelBtn.MouseEnter:Connect(function()
-				if currentChannelToggled ~= ChannelBtn.Name then
-					ChannelBtn.BackgroundTransparency = 0.5
-					ChannelBtnTitle.TextColor3 = Theme.TextPrimary
-				end
-			end)
-
-			ChannelBtn.MouseLeave:Connect(function()
-				if currentChannelToggled ~= ChannelBtn.Name then
-					ChannelBtn.BackgroundTransparency = 1
-					ChannelBtnTitle.TextColor3 = Theme.TextSecondary
-				end
-			end)
-
 			local function ActivateChannel()
 				for _, v in ipairs(ChannelContentFrame:GetChildren()) do
-					if v.Name == "ChannelHolder" then
+					if v:IsA("ScrollingFrame") then
 						v.Visible = false
 					end
 				end
@@ -1104,6 +1592,18 @@ function FavenLib:Window(titleText)
 				currentChannelToggled = ChannelBtn.Name
 			end
 
+			ChannelBtn.MouseEnter:Connect(function()
+				if currentChannelToggled ~= ChannelBtn.Name then
+					ChannelBtn.BackgroundTransparency = 0.5
+					ChannelBtnTitle.TextColor3 = Theme.TextPrimary
+				end
+			end)
+			ChannelBtn.MouseLeave:Connect(function()
+				if currentChannelToggled ~= ChannelBtn.Name then
+					ChannelBtn.BackgroundTransparency = 1
+					ChannelBtnTitle.TextColor3 = Theme.TextSecondary
+				end
+			end)
 			ChannelBtn.MouseButton1Click:Connect(ActivateChannel)
 
 			if not firstChannel then
@@ -1113,188 +1613,160 @@ function FavenLib:Window(titleText)
 
 			local ChannelContent = {}
 
-			-- 1. BUTTON
 			function ChannelContent:Button(btnText, callback)
 				local Button = Instance.new("TextButton")
-				local ButtonCorner = Instance.new("UICorner")
-				local ButtonStroke = Instance.new("UIStroke")
-
-				Button.Name = "Button"
 				Button.Parent = ChannelHolder
-				Button.BackgroundColor3 = Theme.ControlBg
 				Button.Size = UDim2.new(1, 0, 0, 32)
 				Button.AutoButtonColor = false
 				Button.Font = Enum.Font.GothamSemibold
-				Button.TextColor3 = Theme.TextPrimary
 				Button.TextSize = 13
 				Button.Text = btnText
 				Button.ZIndex = 4
-
-				ButtonCorner.CornerRadius = UDim.new(0, 5)
-				ButtonCorner.Parent = Button
-
-				ButtonStroke.Color = Theme.Stroke
+				Instance.new("UICorner", Button).CornerRadius = UDim.new(0, 5)
+				local ButtonStroke = Instance.new("UIStroke", Button)
 				ButtonStroke.Thickness = 1
-				ButtonStroke.Parent = Button
+				FavenLib:BindTheme(Button, "BackgroundColor3", "ControlBg", 0.18)
+				FavenLib:BindTheme(Button, "TextColor3", "TextPrimary", 0.18)
+				FavenLib:BindTheme(ButtonStroke, "Color", "Stroke", 0.18)
 
-				Button.MouseEnter:Connect(function()
-					TweenService:Create(Button, TweenInfo.new(0.15), {BackgroundColor3 = Theme.ControlHover}):Play()
-				end)
-				Button.MouseLeave:Connect(function()
-					TweenService:Create(Button, TweenInfo.new(0.15), {BackgroundColor3 = Theme.ControlBg}):Play()
-				end)
 				Button.MouseButton1Click:Connect(function()
-					TweenService:Create(Button, TweenInfo.new(0.08), {BackgroundColor3 = Theme.Accent, TextColor3 = Theme.MainBg}):Play()
+					FavenLib:Log("Button clicked: " .. tostring(btnText), "UI")
+					Button.BackgroundColor3 = Theme.Accent
+					Button.TextColor3 = Theme.MainBg
 					task.delay(0.12, function()
-						TweenService:Create(Button, TweenInfo.new(0.15), {BackgroundColor3 = Theme.ControlBg, TextColor3 = Theme.TextPrimary}):Play()
+						Button.BackgroundColor3 = Theme.ControlBg
+						Button.TextColor3 = Theme.TextPrimary
 					end)
 					pcall(callback)
 				end)
-
 				UpdateCanvas()
 			end
 
-			-- 2. TOGGLE
-			function ChannelContent:Toggle(togText, default, callback)
+			function ChannelContent:Toggle(togText, default, callback, configKey)
 				local toggled = default == true
 				local ToggleFunc = {}
+				local key = configKey or (serverName .. "." .. channelName .. "." .. togText)
 
 				local Toggle = Instance.new("TextButton")
-				local ToggleCorner = Instance.new("UICorner")
-				local ToggleStroke = Instance.new("UIStroke")
-				local ToggleTitle = Instance.new("TextLabel")
-				local ToggleTrack = Instance.new("Frame")
-				local ToggleTrackCorner = Instance.new("UICorner")
-				local ToggleKnob = Instance.new("Frame")
-				local ToggleKnobCorner = Instance.new("UICorner")
-
-				Toggle.Name = "Toggle"
 				Toggle.Parent = ChannelHolder
-				Toggle.BackgroundColor3 = Theme.PanelBg
 				Toggle.Size = UDim2.new(1, 0, 0, 34)
 				Toggle.AutoButtonColor = false
 				Toggle.Text = ""
 				Toggle.ZIndex = 4
-
-				ToggleCorner.CornerRadius = UDim.new(0, 5)
-				ToggleCorner.Parent = Toggle
-
-				ToggleStroke.Color = Theme.Stroke
+				Instance.new("UICorner", Toggle).CornerRadius = UDim.new(0, 5)
+				local ToggleStroke = Instance.new("UIStroke", Toggle)
 				ToggleStroke.Thickness = 1
-				ToggleStroke.Parent = Toggle
+				FavenLib:BindTheme(Toggle, "BackgroundColor3", "PanelBg", 0.18)
+				FavenLib:BindTheme(ToggleStroke, "Color", "Stroke", 0.18)
 
+				local ToggleTitle = Instance.new("TextLabel")
 				ToggleTitle.Parent = Toggle
 				ToggleTitle.BackgroundTransparency = 1
 				ToggleTitle.Position = UDim2.new(0, 12, 0, 0)
 				ToggleTitle.Size = UDim2.new(1, -66, 1, 0)
 				ToggleTitle.Font = Enum.Font.Gotham
 				ToggleTitle.Text = togText
-				ToggleTitle.TextColor3 = toggled and Theme.TextPrimary or Theme.TextSecondary
 				ToggleTitle.TextSize = 13
 				ToggleTitle.TextXAlignment = Enum.TextXAlignment.Left
 				ToggleTitle.ZIndex = 5
 
+				local ToggleTrack = Instance.new("Frame")
 				ToggleTrack.Parent = Toggle
 				ToggleTrack.AnchorPoint = Vector2.new(1, 0.5)
-				ToggleTrack.BackgroundColor3 = toggled and Theme.Accent or Theme.InputBg
 				ToggleTrack.Position = UDim2.new(1, -12, 0.5, 0)
 				ToggleTrack.Size = UDim2.new(0, 38, 0, 20)
 				ToggleTrack.ZIndex = 5
+				Instance.new("UICorner", ToggleTrack).CornerRadius = UDim.new(1, 0)
 
-				ToggleTrackCorner.CornerRadius = UDim.new(1, 0)
-				ToggleTrackCorner.Parent = ToggleTrack
-
+				local ToggleKnob = Instance.new("Frame")
 				ToggleKnob.Parent = ToggleTrack
 				ToggleKnob.AnchorPoint = Vector2.new(0, 0.5)
-				ToggleKnob.BackgroundColor3 = toggled and Theme.MainBg or Theme.TextSecondary
-				ToggleKnob.Position = toggled and UDim2.new(1, -17, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
 				ToggleKnob.Size = UDim2.new(0, 14, 0, 14)
 				ToggleKnob.ZIndex = 6
+				Instance.new("UICorner", ToggleKnob).CornerRadius = UDim.new(1, 0)
 
-				ToggleKnobCorner.CornerRadius = UDim.new(1, 0)
-				ToggleKnobCorner.Parent = ToggleKnob
-
-				local function SetState(state)
-					toggled = state
-					TweenService:Create(ToggleTrack, TweenInfo.new(0.2), {
-						BackgroundColor3 = toggled and Theme.Accent or Theme.InputBg
-					}):Play()
-					TweenService:Create(ToggleKnob, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
-						Position = toggled and UDim2.new(1, -17, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
-						BackgroundColor3 = toggled and Theme.MainBg or Theme.TextSecondary
-					}):Play()
+				local function PaintToggle()
+					ToggleTrack.BackgroundColor3 = toggled and Theme.Accent or Theme.InputBg
+					ToggleKnob.BackgroundColor3 = toggled and Theme.MainBg or Theme.TextSecondary
 					ToggleTitle.TextColor3 = toggled and Theme.TextPrimary or Theme.TextSecondary
-					pcall(callback, toggled)
 				end
 
+				local function SetState(state, silent)
+					toggled = state == true
+					TweenService:Create(ToggleKnob, TweenInfo.new(0.18, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+						Position = toggled and UDim2.new(1, -17, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
+					}):Play()
+					PaintToggle()
+					if not silent then
+						SetConfigValue(key, toggled)
+						FavenLib:Log(togText .. " -> " .. tostring(toggled), "TOG")
+						pcall(callback, toggled)
+					end
+				end
+
+				FavenLib:OnThemeChanged(PaintToggle)
 				Toggle.MouseButton1Click:Connect(function()
-					SetState(not toggled)
+					SetState(not toggled, false)
 				end)
 
 				function ToggleFunc:Set(val)
-					SetState(val == true)
+					SetState(val, false)
+				end
+				function ToggleFunc:Get()
+					return toggled
 				end
 
+				RegisterConfigItem(key, function(val)
+					SetState(val == true, false)
+				end)
+				PaintToggle()
 				UpdateCanvas()
 				return ToggleFunc
 			end
 
-			-- 3. SLIDER (Fixed math + full-bar click/drag)
-			function ChannelContent:Slider(sliderText, min, max, start, callback)
+			function ChannelContent:Slider(sliderText, min, max, start, callback, configKey)
 				local SliderFunc = {}
 				local dragging = false
 				min = min or 0
 				max = max or 100
 				local currentVal = math.clamp(start or min, min, max)
+				local key = configKey or (serverName .. "." .. channelName .. "." .. sliderText)
 
 				local Slider = Instance.new("Frame")
-				local SliderCorner = Instance.new("UICorner")
-				local SliderStroke = Instance.new("UIStroke")
-				local SliderTitle = Instance.new("TextLabel")
-				local ValueText = Instance.new("TextLabel")
-				local SliderHitbox = Instance.new("TextButton")
-				local SliderBar = Instance.new("Frame")
-				local SliderBarCorner = Instance.new("UICorner")
-				local FillBar = Instance.new("Frame")
-				local FillBarCorner = Instance.new("UICorner")
-				local Knob = Instance.new("Frame")
-				local KnobCorner = Instance.new("UICorner")
-
-				Slider.Name = "Slider"
 				Slider.Parent = ChannelHolder
-				Slider.BackgroundColor3 = Theme.PanelBg
 				Slider.Size = UDim2.new(1, 0, 0, 46)
 				Slider.ZIndex = 4
-
-				SliderCorner.CornerRadius = UDim.new(0, 5)
-				SliderCorner.Parent = Slider
-
-				SliderStroke.Color = Theme.Stroke
+				Instance.new("UICorner", Slider).CornerRadius = UDim.new(0, 5)
+				local SliderStroke = Instance.new("UIStroke", Slider)
 				SliderStroke.Thickness = 1
-				SliderStroke.Parent = Slider
+				FavenLib:BindTheme(Slider, "BackgroundColor3", "PanelBg", 0.18)
+				FavenLib:BindTheme(SliderStroke, "Color", "Stroke", 0.18)
 
+				local SliderTitle = Instance.new("TextLabel")
 				SliderTitle.Parent = Slider
 				SliderTitle.BackgroundTransparency = 1
 				SliderTitle.Position = UDim2.new(0, 12, 0, 5)
 				SliderTitle.Size = UDim2.new(1, -80, 0, 18)
 				SliderTitle.Font = Enum.Font.Gotham
 				SliderTitle.Text = sliderText
-				SliderTitle.TextColor3 = Theme.TextSecondary
 				SliderTitle.TextSize = 13
 				SliderTitle.TextXAlignment = Enum.TextXAlignment.Left
 				SliderTitle.ZIndex = 5
+				FavenLib:BindTheme(SliderTitle, "TextColor3", "TextSecondary", 0.18)
 
+				local ValueText = Instance.new("TextLabel")
 				ValueText.Parent = Slider
 				ValueText.BackgroundTransparency = 1
 				ValueText.Position = UDim2.new(1, -72, 0, 5)
 				ValueText.Size = UDim2.new(0, 60, 0, 18)
 				ValueText.Font = Enum.Font.GothamBold
 				ValueText.Text = tostring(currentVal)
-				ValueText.TextColor3 = Theme.TextPrimary
 				ValueText.TextSize = 12
 				ValueText.TextXAlignment = Enum.TextXAlignment.Right
 				ValueText.ZIndex = 5
+				FavenLib:BindTheme(ValueText, "TextColor3", "TextPrimary", 0.18)
 
+				local SliderHitbox = Instance.new("TextButton")
 				SliderHitbox.Parent = Slider
 				SliderHitbox.BackgroundTransparency = 1
 				SliderHitbox.Position = UDim2.new(0, 12, 0, 24)
@@ -1302,44 +1774,47 @@ function FavenLib:Window(titleText)
 				SliderHitbox.Text = ""
 				SliderHitbox.ZIndex = 6
 
+				local SliderBar = Instance.new("Frame")
 				SliderBar.Parent = SliderHitbox
 				SliderBar.AnchorPoint = Vector2.new(0, 0.5)
-				SliderBar.BackgroundColor3 = Theme.InputBg
 				SliderBar.Position = UDim2.new(0, 0, 0.5, 0)
 				SliderBar.Size = UDim2.new(1, 0, 0, 6)
 				SliderBar.ZIndex = 5
-
-				SliderBarCorner.CornerRadius = UDim.new(1, 0)
-				SliderBarCorner.Parent = SliderBar
+				Instance.new("UICorner", SliderBar).CornerRadius = UDim.new(1, 0)
+				FavenLib:BindTheme(SliderBar, "BackgroundColor3", "InputBg", 0.18)
 
 				local initAlpha = (max > min) and ((currentVal - min) / (max - min)) or 0
-
+				local FillBar = Instance.new("Frame")
 				FillBar.Parent = SliderBar
-				FillBar.BackgroundColor3 = Theme.Accent
 				FillBar.Size = UDim2.new(initAlpha, 0, 1, 0)
 				FillBar.ZIndex = 6
+				Instance.new("UICorner", FillBar).CornerRadius = UDim.new(1, 0)
+				FavenLib:BindTheme(FillBar, "BackgroundColor3", "Accent", 0.18)
 
-				FillBarCorner.CornerRadius = UDim.new(1, 0)
-				FillBarCorner.Parent = FillBar
-
+				local Knob = Instance.new("Frame")
 				Knob.Parent = SliderBar
 				Knob.AnchorPoint = Vector2.new(0.5, 0.5)
-				Knob.BackgroundColor3 = Theme.TextPrimary
 				Knob.Position = UDim2.new(initAlpha, 0, 0.5, 0)
 				Knob.Size = UDim2.new(0, 12, 0, 12)
 				Knob.ZIndex = 7
+				Instance.new("UICorner", Knob).CornerRadius = UDim.new(1, 0)
+				FavenLib:BindTheme(Knob, "BackgroundColor3", "TextPrimary", 0.18)
 
-				KnobCorner.CornerRadius = UDim.new(1, 0)
-				KnobCorner.Parent = Knob
+				local function SetVal(newVal, silent)
+					currentVal = math.clamp(math.floor(newVal + 0.5), min, max)
+					local alpha = (max > min) and ((currentVal - min) / (max - min)) or 0
+					FillBar.Size = UDim2.new(alpha, 0, 1, 0)
+					Knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+					ValueText.Text = tostring(currentVal)
+					if not silent then
+						SetConfigValue(key, currentVal)
+						pcall(callback, currentVal)
+					end
+				end
 
 				local function UpdateFromInput(input)
 					local alpha = math.clamp((input.Position.X - SliderBar.AbsolutePosition.X) / SliderBar.AbsoluteSize.X, 0, 1)
-					local val = math.floor(min + (max - min) * alpha + 0.5)
-					currentVal = val
-					FillBar.Size = UDim2.new(alpha, 0, 1, 0)
-					Knob.Position = UDim2.new(alpha, 0, 0.5, 0)
-					ValueText.Text = tostring(val)
-					pcall(callback, val)
+					SetVal(min + (max - min) * alpha, false)
 				end
 
 				SliderHitbox.InputBegan:Connect(function(input)
@@ -1348,13 +1823,11 @@ function FavenLib:Window(titleText)
 						UpdateFromInput(input)
 					end
 				end)
-
 				UserInputService.InputEnded:Connect(function(input)
 					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 						dragging = false
 					end
 				end)
-
 				UserInputService.InputChanged:Connect(function(input)
 					if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 						UpdateFromInput(input)
@@ -1362,87 +1835,77 @@ function FavenLib:Window(titleText)
 				end)
 
 				function SliderFunc:Change(newVal)
-					currentVal = math.clamp(newVal, min, max)
-					local alpha = (max > min) and ((currentVal - min) / (max - min)) or 0
-					FillBar.Size = UDim2.new(alpha, 0, 1, 0)
-					Knob.Position = UDim2.new(alpha, 0, 0.5, 0)
-					ValueText.Text = tostring(currentVal)
-					pcall(callback, currentVal)
+					SetVal(newVal, false)
+				end
+				function SliderFunc:Get()
+					return currentVal
 				end
 
+				RegisterConfigItem(key, function(val)
+					SetVal(tonumber(val) or currentVal, false)
+				end)
 				UpdateCanvas()
 				return SliderFunc
 			end
 
-			-- 4. TEXTBOX
-			function ChannelContent:Textbox(boxText, placeholderText, clearOnEnter, callback)
+			function ChannelContent:Textbox(boxText, placeholderText, clearOnEnter, callback, configKey)
+				local key = configKey or (serverName .. "." .. channelName .. "." .. boxText)
 				local TextboxHolder = Instance.new("Frame")
-				local HolderCorner = Instance.new("UICorner")
-				local HolderStroke = Instance.new("UIStroke")
-				local BoxTitle = Instance.new("TextLabel")
-				local InputBg = Instance.new("Frame")
-				local InputCorner = Instance.new("UICorner")
-				local InputStroke = Instance.new("UIStroke")
-				local TextBox = Instance.new("TextBox")
-
-				TextboxHolder.Name = "Textbox"
 				TextboxHolder.Parent = ChannelHolder
-				TextboxHolder.BackgroundColor3 = Theme.PanelBg
 				TextboxHolder.Size = UDim2.new(1, 0, 0, 62)
 				TextboxHolder.ZIndex = 4
-
-				HolderCorner.CornerRadius = UDim.new(0, 5)
-				HolderCorner.Parent = TextboxHolder
-
-				HolderStroke.Color = Theme.Stroke
+				Instance.new("UICorner", TextboxHolder).CornerRadius = UDim.new(0, 5)
+				local HolderStroke = Instance.new("UIStroke", TextboxHolder)
 				HolderStroke.Thickness = 1
-				HolderStroke.Parent = TextboxHolder
+				FavenLib:BindTheme(TextboxHolder, "BackgroundColor3", "PanelBg", 0.18)
+				FavenLib:BindTheme(HolderStroke, "Color", "Stroke", 0.18)
 
+				local BoxTitle = Instance.new("TextLabel")
 				BoxTitle.Parent = TextboxHolder
 				BoxTitle.BackgroundTransparency = 1
 				BoxTitle.Position = UDim2.new(0, 12, 0, 5)
 				BoxTitle.Size = UDim2.new(1, -24, 0, 18)
 				BoxTitle.Font = Enum.Font.Gotham
 				BoxTitle.Text = boxText
-				BoxTitle.TextColor3 = Theme.TextSecondary
 				BoxTitle.TextSize = 13
 				BoxTitle.TextXAlignment = Enum.TextXAlignment.Left
 				BoxTitle.ZIndex = 5
+				FavenLib:BindTheme(BoxTitle, "TextColor3", "TextSecondary", 0.18)
 
+				local InputBg = Instance.new("Frame")
 				InputBg.Parent = TextboxHolder
-				InputBg.BackgroundColor3 = Theme.InputBg
 				InputBg.Position = UDim2.new(0, 10, 0, 26)
 				InputBg.Size = UDim2.new(1, -20, 0, 28)
 				InputBg.ZIndex = 5
-
-				InputCorner.CornerRadius = UDim.new(0, 4)
-				InputCorner.Parent = InputBg
-
-				InputStroke.Color = Theme.Stroke
+				Instance.new("UICorner", InputBg).CornerRadius = UDim.new(0, 4)
+				local InputStroke = Instance.new("UIStroke", InputBg)
 				InputStroke.Thickness = 1
-				InputStroke.Parent = InputBg
+				FavenLib:BindTheme(InputBg, "BackgroundColor3", "InputBg", 0.18)
+				FavenLib:BindTheme(InputStroke, "Color", "Stroke", 0.18)
 
+				local TextBox = Instance.new("TextBox")
 				TextBox.Parent = InputBg
 				TextBox.BackgroundTransparency = 1
 				TextBox.Position = UDim2.new(0, 10, 0, 0)
 				TextBox.Size = UDim2.new(1, -20, 1, 0)
 				TextBox.Font = Enum.Font.Gotham
-				TextBox.PlaceholderColor3 = Theme.AccentMuted
 				TextBox.PlaceholderText = placeholderText or "Enter text..."
 				TextBox.Text = ""
-				TextBox.TextColor3 = Theme.TextPrimary
 				TextBox.TextSize = 13
 				TextBox.TextXAlignment = Enum.TextXAlignment.Left
 				TextBox.ClearTextOnFocus = false
 				TextBox.ZIndex = 6
+				FavenLib:BindTheme(TextBox, "PlaceholderColor3", "AccentMuted", 0.18)
+				FavenLib:BindTheme(TextBox, "TextColor3", "TextPrimary", 0.18)
 
 				TextBox.Focused:Connect(function()
-					TweenService:Create(InputStroke, TweenInfo.new(0.2), {Color = Theme.Accent}):Play()
+					InputStroke.Color = Theme.Accent
 				end)
-
 				TextBox.FocusLost:Connect(function(enterPressed)
-					TweenService:Create(InputStroke, TweenInfo.new(0.2), {Color = Theme.Stroke}):Play()
+					InputStroke.Color = Theme.Stroke
 					if enterPressed and #TextBox.Text > 0 then
+						SetConfigValue(key, TextBox.Text)
+						FavenLib:Log(boxText .. " = " .. TextBox.Text, "TXT")
 						pcall(callback, TextBox.Text)
 						if clearOnEnter then
 							TextBox.Text = ""
@@ -1450,83 +1913,77 @@ function FavenLib:Window(titleText)
 					end
 				end)
 
+				RegisterConfigItem(key, function(val)
+					TextBox.Text = tostring(val)
+					pcall(callback, TextBox.Text)
+				end)
 				UpdateCanvas()
 			end
 
-			-- 5. DROPDOWN
-			function ChannelContent:Dropdown(dropText, list, callback)
+			function ChannelContent:Dropdown(dropText, list, callback, configKey)
 				local DropFunc = {}
 				local open = false
 				local items = list or {}
+				local selectedVal = nil
+				local key = configKey or (serverName .. "." .. channelName .. "." .. dropText)
 
 				local Dropdown = Instance.new("Frame")
-				local DropCorner = Instance.new("UICorner")
-				local DropStroke = Instance.new("UIStroke")
-				local DropTitle = Instance.new("TextLabel")
-				local HeaderBtn = Instance.new("TextButton")
-				local HeaderCorner = Instance.new("UICorner")
-				local SelectedLabel = Instance.new("TextLabel")
-				local Arrow = Instance.new("TextLabel")
-				local ItemsScroll = Instance.new("ScrollingFrame")
-				local ItemsLayout = Instance.new("UIListLayout")
-
-				Dropdown.Name = "Dropdown"
 				Dropdown.Parent = ChannelHolder
-				Dropdown.BackgroundColor3 = Theme.PanelBg
 				Dropdown.ClipsDescendants = true
 				Dropdown.Size = UDim2.new(1, 0, 0, 62)
 				Dropdown.ZIndex = 4
-
-				DropCorner.CornerRadius = UDim.new(0, 5)
-				DropCorner.Parent = Dropdown
-
-				DropStroke.Color = Theme.Stroke
+				Instance.new("UICorner", Dropdown).CornerRadius = UDim.new(0, 5)
+				local DropStroke = Instance.new("UIStroke", Dropdown)
 				DropStroke.Thickness = 1
-				DropStroke.Parent = Dropdown
+				FavenLib:BindTheme(Dropdown, "BackgroundColor3", "PanelBg", 0.18)
+				FavenLib:BindTheme(DropStroke, "Color", "Stroke", 0.18)
 
+				local DropTitle = Instance.new("TextLabel")
 				DropTitle.Parent = Dropdown
 				DropTitle.BackgroundTransparency = 1
 				DropTitle.Position = UDim2.new(0, 12, 0, 5)
 				DropTitle.Size = UDim2.new(1, -24, 0, 18)
 				DropTitle.Font = Enum.Font.Gotham
 				DropTitle.Text = dropText
-				DropTitle.TextColor3 = Theme.TextSecondary
 				DropTitle.TextSize = 13
 				DropTitle.TextXAlignment = Enum.TextXAlignment.Left
 				DropTitle.ZIndex = 5
+				FavenLib:BindTheme(DropTitle, "TextColor3", "TextSecondary", 0.18)
 
+				local HeaderBtn = Instance.new("TextButton")
 				HeaderBtn.Parent = Dropdown
-				HeaderBtn.BackgroundColor3 = Theme.InputBg
 				HeaderBtn.Position = UDim2.new(0, 10, 0, 26)
 				HeaderBtn.Size = UDim2.new(1, -20, 0, 28)
 				HeaderBtn.AutoButtonColor = false
 				HeaderBtn.Text = ""
 				HeaderBtn.ZIndex = 5
+				Instance.new("UICorner", HeaderBtn).CornerRadius = UDim.new(0, 4)
+				FavenLib:BindTheme(HeaderBtn, "BackgroundColor3", "InputBg", 0.18)
 
-				HeaderCorner.CornerRadius = UDim.new(0, 4)
-				HeaderCorner.Parent = HeaderBtn
-
+				local SelectedLabel = Instance.new("TextLabel")
 				SelectedLabel.Parent = HeaderBtn
 				SelectedLabel.BackgroundTransparency = 1
 				SelectedLabel.Position = UDim2.new(0, 10, 0, 0)
 				SelectedLabel.Size = UDim2.new(1, -34, 1, 0)
 				SelectedLabel.Font = Enum.Font.Gotham
 				SelectedLabel.Text = "Select..."
-				SelectedLabel.TextColor3 = Theme.TextPrimary
 				SelectedLabel.TextSize = 13
 				SelectedLabel.TextXAlignment = Enum.TextXAlignment.Left
 				SelectedLabel.ZIndex = 6
+				FavenLib:BindTheme(SelectedLabel, "TextColor3", "TextPrimary", 0.18)
 
+				local Arrow = Instance.new("TextLabel")
 				Arrow.Parent = HeaderBtn
 				Arrow.BackgroundTransparency = 1
 				Arrow.Position = UDim2.new(1, -24, 0, 0)
 				Arrow.Size = UDim2.new(0, 20, 1, 0)
 				Arrow.Font = Enum.Font.GothamBold
 				Arrow.Text = "v"
-				Arrow.TextColor3 = Theme.TextSecondary
 				Arrow.TextSize = 12
 				Arrow.ZIndex = 6
+				FavenLib:BindTheme(Arrow, "TextColor3", "TextSecondary", 0.18)
 
+				local ItemsScroll = Instance.new("ScrollingFrame")
 				ItemsScroll.Parent = Dropdown
 				ItemsScroll.Active = true
 				ItemsScroll.BackgroundTransparency = 1
@@ -1534,9 +1991,10 @@ function FavenLib:Window(titleText)
 				ItemsScroll.Position = UDim2.new(0, 10, 0, 58)
 				ItemsScroll.Size = UDim2.new(1, -20, 0, 0)
 				ItemsScroll.ScrollBarThickness = 3
-				ItemsScroll.ScrollBarImageColor3 = Theme.Stroke
 				ItemsScroll.ZIndex = 5
+				FavenLib:BindTheme(ItemsScroll, "ScrollBarImageColor3", "Stroke", 0.18)
 
+				local ItemsLayout = Instance.new("UIListLayout")
 				ItemsLayout.Parent = ItemsScroll
 				ItemsLayout.SortOrder = Enum.SortOrder.LayoutOrder
 				ItemsLayout.Padding = UDim.new(0, 3)
@@ -1551,46 +2009,32 @@ function FavenLib:Window(titleText)
 					local listHeight = math.min(count * 29, 116)
 					ItemsScroll.CanvasSize = UDim2.new(0, 0, 0, count * 29)
 					ItemsScroll.Size = UDim2.new(1, -20, 0, listHeight)
-					if open then
-						Dropdown.Size = UDim2.new(1, 0, 0, 64 + listHeight)
-						Arrow.Text = "^"
-					else
-						Dropdown.Size = UDim2.new(1, 0, 0, 62)
-						Arrow.Text = "v"
-					end
+					Dropdown.Size = open and UDim2.new(1, 0, 0, 64 + listHeight) or UDim2.new(1, 0, 0, 62)
+					Arrow.Text = open and "^" or "v"
 					UpdateCanvas()
 				end
 
 				function DropFunc:Add(itemText)
 					local Item = Instance.new("TextButton")
-					local ItemCorner = Instance.new("UICorner")
-					Item.Name = "Item"
 					Item.Parent = ItemsScroll
-					Item.BackgroundColor3 = Theme.ControlBg
 					Item.Size = UDim2.new(1, -4, 0, 26)
 					Item.AutoButtonColor = false
 					Item.Font = Enum.Font.Gotham
 					Item.Text = "  " .. tostring(itemText)
-					Item.TextColor3 = Theme.TextSecondary
 					Item.TextSize = 13
 					Item.TextXAlignment = Enum.TextXAlignment.Left
 					Item.ZIndex = 6
+					Instance.new("UICorner", Item).CornerRadius = UDim.new(0, 4)
+					FavenLib:BindTheme(Item, "BackgroundColor3", "ControlBg", 0.18)
+					FavenLib:BindTheme(Item, "TextColor3", "TextSecondary", 0.18)
 
-					ItemCorner.CornerRadius = UDim.new(0, 4)
-					ItemCorner.Parent = Item
-
-					Item.MouseEnter:Connect(function()
-						Item.BackgroundColor3 = Theme.ControlHover
-						Item.TextColor3 = Theme.TextPrimary
-					end)
-					Item.MouseLeave:Connect(function()
-						Item.BackgroundColor3 = Theme.ControlBg
-						Item.TextColor3 = Theme.TextSecondary
-					end)
 					Item.MouseButton1Click:Connect(function()
+						selectedVal = itemText
 						SelectedLabel.Text = tostring(itemText)
 						open = false
 						RefreshSize()
+						SetConfigValue(key, tostring(itemText))
+						FavenLib:Log(dropText .. " selected: " .. tostring(itemText), "DRP")
 						pcall(callback, itemText)
 					end)
 					RefreshSize()
@@ -1602,6 +2046,7 @@ function FavenLib:Window(titleText)
 							child:Destroy()
 						end
 					end
+					selectedVal = nil
 					SelectedLabel.Text = "Select..."
 					open = false
 					RefreshSize()
@@ -1616,85 +2061,71 @@ function FavenLib:Window(titleText)
 					DropFunc:Add(v)
 				end
 
+				RegisterConfigItem(key, function(val)
+					selectedVal = val
+					SelectedLabel.Text = tostring(val)
+					pcall(callback, val)
+				end)
 				UpdateCanvas()
 				return DropFunc
 			end
 
-			-- 6. COLORPICKER
-			function ChannelContent:Colorpicker(cpText, preset, callback)
+			function ChannelContent:Colorpicker(cpText, preset, callback, configKey)
 				preset = preset or Color3.fromRGB(255, 255, 255)
+				local key = configKey or (serverName .. "." .. channelName .. "." .. cpText)
 				local h, s, v = Color3.toHSV(preset)
 				local draggingColor = false
 				local draggingHue = false
 
 				local CpFrame = Instance.new("Frame")
-				local CpCorner = Instance.new("UICorner")
-				local CpStroke = Instance.new("UIStroke")
-				local CpTitle = Instance.new("TextLabel")
-				local SatValBox = Instance.new("ImageLabel")
-				local SatValCorner = Instance.new("UICorner")
-				local SatValCursor = Instance.new("Frame")
-				local SatValCursorCorner = Instance.new("UICorner")
-				local HueBox = Instance.new("Frame")
-				local HueCorner = Instance.new("UICorner")
-				local HueGrad = Instance.new("UIGradient")
-				local HueCursor = Instance.new("Frame")
-				local PreviewBox = Instance.new("Frame")
-				local PreviewCorner = Instance.new("UICorner")
-
-				CpFrame.Name = "Colorpicker"
 				CpFrame.Parent = ChannelHolder
-				CpFrame.BackgroundColor3 = Theme.PanelBg
 				CpFrame.Size = UDim2.new(1, 0, 0, 152)
 				CpFrame.ZIndex = 4
-
-				CpCorner.CornerRadius = UDim.new(0, 5)
-				CpCorner.Parent = CpFrame
-
-				CpStroke.Color = Theme.Stroke
+				Instance.new("UICorner", CpFrame).CornerRadius = UDim.new(0, 5)
+				local CpStroke = Instance.new("UIStroke", CpFrame)
 				CpStroke.Thickness = 1
-				CpStroke.Parent = CpFrame
+				FavenLib:BindTheme(CpFrame, "BackgroundColor3", "PanelBg", 0.18)
+				FavenLib:BindTheme(CpStroke, "Color", "Stroke", 0.18)
 
+				local CpTitle = Instance.new("TextLabel")
 				CpTitle.Parent = CpFrame
 				CpTitle.BackgroundTransparency = 1
 				CpTitle.Position = UDim2.new(0, 12, 0, 5)
 				CpTitle.Size = UDim2.new(1, -24, 0, 18)
 				CpTitle.Font = Enum.Font.Gotham
 				CpTitle.Text = cpText or "Colorpicker"
-				CpTitle.TextColor3 = Theme.TextSecondary
 				CpTitle.TextSize = 13
 				CpTitle.TextXAlignment = Enum.TextXAlignment.Left
 				CpTitle.ZIndex = 5
+				FavenLib:BindTheme(CpTitle, "TextColor3", "TextSecondary", 0.18)
 
+				local SatValBox = Instance.new("ImageLabel")
 				SatValBox.Parent = CpFrame
 				SatValBox.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
 				SatValBox.Position = UDim2.new(0, 12, 0, 28)
 				SatValBox.Size = UDim2.new(0, 180, 0, 112)
 				SatValBox.Image = "rbxassetid://4155801252"
 				SatValBox.ZIndex = 5
+				Instance.new("UICorner", SatValBox).CornerRadius = UDim.new(0, 4)
 
-				SatValCorner.CornerRadius = UDim.new(0, 4)
-				SatValCorner.Parent = SatValBox
-
+				local SatValCursor = Instance.new("Frame")
 				SatValCursor.Parent = SatValBox
 				SatValCursor.AnchorPoint = Vector2.new(0.5, 0.5)
 				SatValCursor.BackgroundColor3 = Color3.new(1, 1, 1)
 				SatValCursor.Position = UDim2.new(s, 0, 1 - v, 0)
 				SatValCursor.Size = UDim2.new(0, 10, 0, 10)
 				SatValCursor.ZIndex = 6
+				Instance.new("UICorner", SatValCursor).CornerRadius = UDim.new(1, 0)
 
-				SatValCursorCorner.CornerRadius = UDim.new(1, 0)
-				SatValCursorCorner.Parent = SatValCursor
-
+				local HueBox = Instance.new("Frame")
 				HueBox.Parent = CpFrame
 				HueBox.BackgroundColor3 = Color3.new(1, 1, 1)
 				HueBox.Position = UDim2.new(0, 200, 0, 28)
 				HueBox.Size = UDim2.new(0, 18, 0, 112)
 				HueBox.ZIndex = 5
+				Instance.new("UICorner", HueBox).CornerRadius = UDim.new(0, 4)
 
-				HueCorner.CornerRadius = UDim.new(0, 4)
-				HueCorner.Parent = HueBox
-
+				local HueGrad = Instance.new("UIGradient")
 				HueGrad.Rotation = 90
 				HueGrad.Color = ColorSequence.new({
 					ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 4)),
@@ -1703,10 +2134,11 @@ function FavenLib:Window(titleText)
 					ColorSequenceKeypoint.new(0.50, Color3.fromRGB(0, 255, 255)),
 					ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 17, 255)),
 					ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 251)),
-					ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 4))
+					ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 4)),
 				})
 				HueGrad.Parent = HueBox
 
+				local HueCursor = Instance.new("Frame")
 				HueCursor.Parent = HueBox
 				HueCursor.AnchorPoint = Vector2.new(0.5, 0.5)
 				HueCursor.BackgroundColor3 = Color3.new(1, 1, 1)
@@ -1715,19 +2147,21 @@ function FavenLib:Window(titleText)
 				HueCursor.Size = UDim2.new(1, 4, 0, 4)
 				HueCursor.ZIndex = 6
 
+				local PreviewBox = Instance.new("Frame")
 				PreviewBox.Parent = CpFrame
 				PreviewBox.BackgroundColor3 = preset
 				PreviewBox.Position = UDim2.new(0, 228, 0, 28)
 				PreviewBox.Size = UDim2.new(0, 34, 0, 34)
 				PreviewBox.ZIndex = 5
+				Instance.new("UICorner", PreviewBox).CornerRadius = UDim.new(0, 4)
 
-				PreviewCorner.CornerRadius = UDim.new(0, 4)
-				PreviewCorner.Parent = PreviewBox
-
-				local function ApplyColor()
+				local function ApplyColor(persist)
 					local col = Color3.fromHSV(h, s, v)
 					SatValBox.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
 					PreviewBox.BackgroundColor3 = col
+					if persist then
+						SetConfigValue(key, ColorToTable(col))
+					end
 					pcall(callback, col)
 				end
 
@@ -1755,118 +2189,106 @@ function FavenLib:Window(titleText)
 							SatValCursor.Position = UDim2.new(cx, 0, cy, 0)
 							s = cx
 							v = 1 - cy
-							ApplyColor()
+							ApplyColor(true)
 						elseif draggingHue then
 							local hy = math.clamp((input.Position.Y - HueBox.AbsolutePosition.Y) / HueBox.AbsoluteSize.Y, 0, 1)
 							HueCursor.Position = UDim2.new(0.5, 0, hy, 0)
 							h = 1 - hy
-							ApplyColor()
+							ApplyColor(true)
 						end
 					end
 				end)
 
+				RegisterConfigItem(key, function(val)
+					local col = TableToColor(val, preset)
+					h, s, v = Color3.toHSV(col)
+					SatValCursor.Position = UDim2.new(s, 0, 1 - v, 0)
+					HueCursor.Position = UDim2.new(0.5, 0, 1 - h, 0)
+					ApplyColor(false)
+				end)
 				UpdateCanvas()
 			end
 
-			-- 7. SEPERATOR
 			function ChannelContent:Seperator()
 				local Sep = Instance.new("Frame")
-				Sep.Name = "Seperator"
 				Sep.Parent = ChannelHolder
-				Sep.BackgroundColor3 = Theme.AbstractLine
 				Sep.BorderSizePixel = 0
 				Sep.Size = UDim2.new(1, 0, 0, 2)
 				Sep.ZIndex = 4
+				FavenLib:BindTheme(Sep, "BackgroundColor3", "AbstractLine", 0.18)
 				UpdateCanvas()
 			end
 
-			-- 8. LABEL
 			function ChannelContent:Label(labelText)
 				local LabelFunc = {}
 				local Label = Instance.new("Frame")
-				local LabelCorner = Instance.new("UICorner")
-				local LabelTitle = Instance.new("TextLabel")
-
-				Label.Name = "Label"
 				Label.Parent = ChannelHolder
-				Label.BackgroundColor3 = Theme.PanelBg
 				Label.BackgroundTransparency = 0.4
 				Label.Size = UDim2.new(1, 0, 0, 28)
 				Label.ZIndex = 4
+				Instance.new("UICorner", Label).CornerRadius = UDim.new(0, 5)
+				FavenLib:BindTheme(Label, "BackgroundColor3", "PanelBg", 0.18)
 
-				LabelCorner.CornerRadius = UDim.new(0, 5)
-				LabelCorner.Parent = Label
-
+				local LabelTitle = Instance.new("TextLabel")
 				LabelTitle.Parent = Label
 				LabelTitle.BackgroundTransparency = 1
 				LabelTitle.Position = UDim2.new(0, 12, 0, 0)
 				LabelTitle.Size = UDim2.new(1, -24, 1, 0)
 				LabelTitle.Font = Enum.Font.GothamMedium
 				LabelTitle.Text = labelText
-				LabelTitle.TextColor3 = Theme.TextSecondary
 				LabelTitle.TextSize = 13
 				LabelTitle.TextXAlignment = Enum.TextXAlignment.Left
 				LabelTitle.ZIndex = 5
+				FavenLib:BindTheme(LabelTitle, "TextColor3", "TextSecondary", 0.18)
 
 				function LabelFunc:Set(newText)
 					LabelTitle.Text = newText
 				end
-
 				UpdateCanvas()
 				return LabelFunc
 			end
 
-			-- 9. KEYBIND
-			function ChannelContent:Bind(bindText, presetBind, callback)
+			function ChannelContent:Bind(bindText, presetBind, callback, configKey)
 				local Key = presetBind and presetBind.Name or "None"
 				local listening = false
+				local key = configKey or (serverName .. "." .. channelName .. "." .. bindText)
 
 				local Keybind = Instance.new("TextButton")
-				local BindCorner = Instance.new("UICorner")
-				local BindStroke = Instance.new("UIStroke")
-				local BindTitle = Instance.new("TextLabel")
-				local KeyBadge = Instance.new("TextLabel")
-				local BadgeCorner = Instance.new("UICorner")
-
-				Keybind.Name = "Keybind"
 				Keybind.Parent = ChannelHolder
-				Keybind.BackgroundColor3 = Theme.PanelBg
 				Keybind.Size = UDim2.new(1, 0, 0, 34)
 				Keybind.AutoButtonColor = false
 				Keybind.Text = ""
 				Keybind.ZIndex = 4
-
-				BindCorner.CornerRadius = UDim.new(0, 5)
-				BindCorner.Parent = Keybind
-
-				BindStroke.Color = Theme.Stroke
+				Instance.new("UICorner", Keybind).CornerRadius = UDim.new(0, 5)
+				local BindStroke = Instance.new("UIStroke", Keybind)
 				BindStroke.Thickness = 1
-				BindStroke.Parent = Keybind
+				FavenLib:BindTheme(Keybind, "BackgroundColor3", "PanelBg", 0.18)
+				FavenLib:BindTheme(BindStroke, "Color", "Stroke", 0.18)
 
+				local BindTitle = Instance.new("TextLabel")
 				BindTitle.Parent = Keybind
 				BindTitle.BackgroundTransparency = 1
 				BindTitle.Position = UDim2.new(0, 12, 0, 0)
 				BindTitle.Size = UDim2.new(1, -110, 1, 0)
 				BindTitle.Font = Enum.Font.Gotham
 				BindTitle.Text = bindText
-				BindTitle.TextColor3 = Theme.TextSecondary
 				BindTitle.TextSize = 13
 				BindTitle.TextXAlignment = Enum.TextXAlignment.Left
 				BindTitle.ZIndex = 5
+				FavenLib:BindTheme(BindTitle, "TextColor3", "TextSecondary", 0.18)
 
+				local KeyBadge = Instance.new("TextLabel")
 				KeyBadge.Parent = Keybind
 				KeyBadge.AnchorPoint = Vector2.new(1, 0.5)
-				KeyBadge.BackgroundColor3 = Theme.InputBg
 				KeyBadge.Position = UDim2.new(1, -10, 0.5, 0)
 				KeyBadge.Size = UDim2.new(0, 80, 0, 22)
 				KeyBadge.Font = Enum.Font.GothamBold
 				KeyBadge.Text = Key
-				KeyBadge.TextColor3 = Theme.TextPrimary
 				KeyBadge.TextSize = 11
 				KeyBadge.ZIndex = 5
-
-				BadgeCorner.CornerRadius = UDim.new(0, 4)
-				BadgeCorner.Parent = KeyBadge
+				Instance.new("UICorner", KeyBadge).CornerRadius = UDim.new(0, 4)
+				FavenLib:BindTheme(KeyBadge, "BackgroundColor3", "InputBg", 0.18)
+				FavenLib:BindTheme(KeyBadge, "TextColor3", "TextPrimary", 0.18)
 
 				Keybind.MouseButton1Click:Connect(function()
 					listening = true
@@ -1879,12 +2301,18 @@ function FavenLib:Window(titleText)
 							Key = input.KeyCode.Name
 							KeyBadge.Text = Key
 							listening = false
+							SetConfigValue(key, Key)
+							FavenLib:Log(bindText .. " bound to " .. Key, "BND")
 						end
 					elseif not gp and input.KeyCode.Name == Key then
 						pcall(callback)
 					end
 				end)
 
+				RegisterConfigItem(key, function(val)
+					Key = tostring(val)
+					KeyBadge.Text = Key
+				end)
 				UpdateCanvas()
 			end
 
@@ -1893,6 +2321,11 @@ function FavenLib:Window(titleText)
 
 		return ChannelHold
 	end
+
+	task.defer(function()
+		FavenLib:LoadConfig()
+		FavenLib:Log("FavenLib initialized", "SYS")
+	end)
 
 	return ServerHold
 end
