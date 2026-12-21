@@ -1,10 +1,10 @@
 -- Prison Life
 -- Made by hellamane 3/16/26 7:52 PM
--- Credits | dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb | faven.lua hub
+-- Credits | FavenLib / dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb | faven.lua hub[cite: 1]
 
-local DiscordLib = loadstring(game:HttpGet"https://raw.githubusercontent.com/dawid-scripts/UI-Libs/main/discord%20lib.txt")()
+local FavenLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/hellamane/favenlua/refs/heads/main/FavenLib"))()
 
-local win = DiscordLib:Window("faven.lua")
+local win = FavenLib:Window("faven.lua")
 
 local homeServer = win:Server("Home", "")
 local welcomeChan = homeServer:Channel("Welcome")
@@ -259,6 +259,12 @@ function favenAI:Log(level, message, notify, throttleKey)
     else
         print(entry)
     end
+
+    pcall(function()
+        if FavenLib and FavenLib.Log then
+            FavenLib:Log(tostring(message), tostring(level))
+        end
+    end)
 
     if notify then
         sendBadgeNotification(self.Name, tostring(message))
@@ -932,7 +938,7 @@ playerConfigChan:Textbox("Walk Speed", "Enter a value between 16 and 33", true, 
         return
     end
     state.currentWS = num
-end)
+end, "pl.walk_speed")
 
 playerConfigChan:Seperator()
 
@@ -943,7 +949,7 @@ playerConfigChan:Textbox("Jump Power", "Enter a value between 24 and 100", true,
         return
     end
     state.currentJP = num
-end)
+end, "pl.jump_power")
 
 playerConfigChan:Seperator()
 
@@ -1032,7 +1038,7 @@ do
         else
             disableHitbox()
         end
-    end)
+    end, "pl.hitbox_extender")
 
     playerConfigChan:Seperator()
 end
@@ -1211,7 +1217,7 @@ do
         else
             disableESP()
         end
-    end)
+    end, "pl.esp")
 
     playerConfigChan:Seperator()
 end
@@ -1221,7 +1227,7 @@ do
 
     playerConfigChan:Toggle("Infinite Jump", false, function(stateVal)
         infJumpEnabled = stateVal
-    end)
+    end, "pl.inf_jump")
 
     UserInputService.JumpRequest:Connect(function()
         if infJumpEnabled then
@@ -1240,7 +1246,7 @@ end
 
 playerConfigChan:Toggle("Auto Respawn", false, function(stateVal)
     state.autoRespawnEnabled = stateVal
-end)
+end, "pl.auto_respawn")
 
 playerConfigChan:Seperator()
 
@@ -1310,7 +1316,7 @@ targetPlayerChan:Textbox("Target Player", "Enter PlayerName", true, function(tex
         state.selectedTargetPlayer = nil
         sendBadgeNotification("faven.lua", "Player not found: " .. tostring(text))
     end
-end)
+end, "pl.target_player")
 
 targetPlayerChan:Seperator()
 
@@ -1333,20 +1339,20 @@ targetPlayerChan:Toggle("Enable Target Features", false, function(stateVal)
         end
         state.isExecutingTargetAction = false
     end
-end)
+end, "pl.enable_target")
 
 targetPlayerChan:Seperator()
 
 targetPlayerChan:Toggle("Auto Fist", false, function(stateVal)
     state.autoFistEnabled = stateVal
     state.lastMeleeFire = 0
-end)
+end, "pl.auto_fist")
 
 targetPlayerChan:Seperator()
 
 targetPlayerChan:Toggle("Auto Kill", false, function(stateVal)
     state.autoKillEnabled = stateVal
-end)
+end, "pl.auto_kill")
 
 targetPlayerChan:Seperator()
 
@@ -1371,18 +1377,18 @@ autoArrestToggle = targetPlayerChan:Toggle("Auto Arrest", false, function(stateV
             return
         end
     end
-end)
+end, "pl.auto_arrest")
 
 targetPlayerChan:Seperator()
 
 targetPlayerChan:Toggle("Auto Reset", false, function(stateVal)
     state.autoResetEnabled = stateVal
-end)
+end, "pl.auto_reset")
 
 combatAurasChan:Toggle("Fist Aura", false, function(stateVal)
     state.fistAuraEnabled = stateVal
     state.lastFistAuraFire = 0
-end)
+end, "pl.fist_aura")
 
 combatAurasChan:Seperator()
 
@@ -1399,7 +1405,7 @@ arrestAuraToggle = combatAurasChan:Toggle("Arrest Aura", false, function(stateVa
             sendBadgeNotification("faven.lua", "You need to be on the Guard Team to use this!")
         end
     end
-end)
+end, "pl.arrest_aura")
 
 combatAurasChan:Seperator()
 
@@ -1445,7 +1451,7 @@ combatAurasChan:Toggle("Keycard Aura", false, function(stateVal)
         state.keycardDescConn:Disconnect()
         state.keycardDescConn = nil
     end
-end)
+end, "pl.keycard_aura")
 
 local function hasCombatGunAvailable()
     local char = LocalPlayer.Character
@@ -1670,7 +1676,7 @@ end
 
 foodChan:Dropdown("Select Snack", {"None", "Chips", "Chocolate", "Soda"}, function(choice)
     state.selectedFoodItem = choice
-end)
+end, "pl.select_snack")
 
 foodChan:Seperator()
 
@@ -1684,13 +1690,13 @@ foodChan:Seperator()
 
 foodChan:Slider("Eat Below Health", 0, 100, 50, function(value)
     state.autoEatHealthThreshold = value
-end)
+end, "pl.eat_below_health")
 
 foodChan:Seperator()
 
 foodChan:Toggle("Auto Eat", false, function(stateVal)
     state.autoEatEnabled = stateVal
-end)
+end, "pl.auto_eat")
 
 local function grabSingleGunAtPosition(targetPos)
     if state.weaponCoolingDown then return false end
@@ -2183,7 +2189,7 @@ do
         else
             NOFLY()
         end
-    end)
+    end, "pl.vehicle_fly")
 
     vehicleChannel:Seperator()
 
@@ -2195,13 +2201,13 @@ do
         else
             NOFLY()
         end
-    end)
+    end, "pl.character_fly")
 
     vehicleChannel:Seperator()
 
     vehicleChannel:Slider("Vehicle Speed", 1, 18, 1, function(value)
         vehicleflyspeed = value
-    end)
+    end, "pl.vehicle_speed")
 
     vehicleChannel:Seperator()
 
@@ -2215,7 +2221,7 @@ do
             floatPlatform:Destroy()
             floatPlatform = nil
         end
-    end)
+    end, "pl.vehicle_float")
 
     UserInputService.InputBegan:Connect(function(input, processed)
         if processed then return end
@@ -2634,7 +2640,7 @@ do
             flingTargetPlayer = nil
             sendBadgeNotification("faven.lua", "Player not found: " .. tostring(text))
         end
-    end)
+    end, "pl.fling_target")
 
     flingChan:Seperator()
 
@@ -2645,7 +2651,7 @@ do
         else
             stopFlingLoop(true)
         end
-    end)
+    end, "pl.hunt_fling")
 
     flingChan:Seperator()
 
@@ -2772,7 +2778,7 @@ do
 
     local tpDropdown = tpChannel:Dropdown("Select Location", teleportOptions, function(choice)
         selectedTeleportLocation = choice
-    end)
+    end, "pl.tp_location")
 
     tpChannel:Seperator()
 
@@ -2850,7 +2856,8 @@ do
         weaponNames,
         function(choice)
             state.selectedWeapon = choice
-        end
+        end,
+        "pl.pick_weapon"
     )
 
     weaponTeleportsChan:Seperator()
@@ -2987,7 +2994,7 @@ do
         if stateVal then
             task.spawn(runAutoGrabSequence)
         end
-    end)
+    end, "pl.auto_grab_weapons")
 
     weaponTeleportsChan:Seperator()
 
@@ -3008,7 +3015,8 @@ do
         {"None", "All Teams Aimlock", "Guard/Crim Aimlock"},
         function(choice)
             state.aimlockMode = choice
-        end
+        end,
+        "pl.aimlock_mode"
     )
 
     aimSettingsChannel:Seperator()
@@ -3023,7 +3031,8 @@ do
                 state.aimlockKey = Enum.KeyCode[keyName]
                 favenAI:Log("INFO", "Keybind changed to " .. keyName, true, "keybind_" .. keyName)
             end
-        end
+        end,
+        "pl.aimlock_keybind"
     )
 
     aimSettingsChannel:Seperator()
@@ -3046,7 +3055,7 @@ do
 
     aimSettingsChannel:Toggle("Triggerbot", false, function(stateVal)
         triggerbotEnabled = stateVal
-    end)
+    end, "pl.triggerbot")
 
     local function hasLineOfSight(camPos, targetPart, targetChar)
         local params = RaycastParams.new()
@@ -3149,13 +3158,13 @@ end
 do
     weaponModsChan:Toggle("Auto Reload (Press R)", false, function(stateVal)
         state.autoReloadKeyEnabled = stateVal
-    end)
+    end, "pl.auto_reload")
 
     weaponModsChan:Seperator()
 
     weaponModsChan:Toggle("Shoot Through Walls (Anywhere)", false, function(stateVal)
         state.wallbangAnywhereEnabled = stateVal
-    end)
+    end, "pl.wallbang")
 
     weaponModsChan:Seperator()
 
@@ -3170,7 +3179,7 @@ do
         if state.autoFastFireEnabled then
             favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, false, false)
         end
-    end)
+    end, "pl.fire_rate")
 
     weaponModsChan:Seperator()
 
@@ -3179,7 +3188,7 @@ do
         if stateVal then
             favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, true, false)
         end
-    end)
+    end, "pl.auto_fast_fire")
 
     weaponModsChan:Seperator()
 
@@ -3207,7 +3216,7 @@ do
 
     weaponModsChan:Toggle("NoCollide Tools", false, function(stateVal)
         noCollideToolsEnabled = stateVal
-    end)
+    end, "pl.nocollide_tools")
 
     local function applyToolNoCollide(tool)
         if not tool or not tool:IsA("Tool") then return end
@@ -3268,7 +3277,8 @@ do
                     _G.AntiAFKConnection = nil
                 end
             end
-        end
+        end,
+        "pl.anti_afk"
     )
 
     settingsChannel:Seperator()
@@ -3294,7 +3304,8 @@ do
                     fullbrightLoop = nil
                 end
             end
-        end
+        end,
+        "pl.loop_day"
     )
 
     settingsChannel:Seperator()
