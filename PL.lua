@@ -1,10 +1,77 @@
 -- Prison Life
 -- Made by hellamane 3/16/26 7:52 PM
--- Credits | FavenLib / dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb | faven.lua hub[cite: 1]
+-- Credits | FavenLib / dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb | faven.lua hub
+
+if type(_G.FavenPLCleanup) == "function" then
+    pcall(_G.FavenPLCleanup)
+end
+
+local lifecycle = {
+    connections = {},
+    instances = {},
+    cleanupCallbacks = {},
+    cleaned = false,
+}
+
+local function trackConn(conn)
+    if conn and conn.Disconnect then
+        table.insert(lifecycle.connections, conn)
+    end
+    return conn
+end
+
+local function trackInstance(inst)
+    if inst then
+        table.insert(lifecycle.instances, inst)
+    end
+    return inst
+end
+
+local function onCleanup(fn)
+    if type(fn) == "function" then
+        table.insert(lifecycle.cleanupCallbacks, fn)
+    end
+end
 
 local FavenLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/hellamane/favenlua/refs/heads/main/FavenLib"))()
 
 local win = FavenLib:Window("faven.lua")
+
+_G.FavenPLCleanup = function()
+    if lifecycle.cleaned then return end
+    lifecycle.cleaned = true
+
+    for i = #lifecycle.cleanupCallbacks, 1, -1 do
+        pcall(lifecycle.cleanupCallbacks[i])
+    end
+    table.clear(lifecycle.cleanupCallbacks)
+
+    for _, conn in ipairs(lifecycle.connections) do
+        pcall(function()
+            if conn.Connected then
+                conn:Disconnect()
+            end
+        end)
+    end
+    table.clear(lifecycle.connections)
+
+    for _, inst in ipairs(lifecycle.instances) do
+        pcall(function()
+            if inst and inst.Parent then
+                inst:Destroy()
+            end
+        end)
+    end
+    table.clear(lifecycle.instances)
+
+    pcall(function()
+        if win and win.Destroy then
+            win:Destroy()
+        elseif win and win.Close then
+            win:Close()
+        end
+    end)
+end
 
 local homeServer = win:Server("Home", "")
 local welcomeChan = homeServer:Channel("Welcome")
@@ -96,9 +163,14 @@ local state = {
     autoFastFireEnabled = false,
     autoReloadKeyEnabled = false,
     wallbangAnywhereEnabled = false,
+    forcefieldCheckEnabled = true,
+    notifiedNoCombatGun = false,
+    isApplyingWeaponMods = false,
     cachedWeaponTables = {},
     lastGcScanTime = 0,
     lastAutoReloadPress = 0,
+    perWeaponCooldowns = {},
+    perWeaponReloadTime = {},
     logs = {},
     maxLogs = 75,
     lastWarnTime = {}
@@ -130,13 +202,44 @@ local function isAutoKey(k)
         or s == "firemode" or s == "fire_mode" or s == "autofire" or s == "auto_fire"
 end
 
+local function isBlockedNonWeaponTool(nameLower)
+    return nameLower:find("keycard", 1, true)
+        or nameLower:find("key card", 1, true)
+        or nameLower:find("handcuff", 1, true)
+        or nameLower:find("cuff", 1, true)
+        or nameLower:find("arrest", 1, true)
+        or nameLower:find("shield", 1, true)
+        or nameLower:find("riot", 1, true)
+        or nameLower:find("taser", 1, true)
+        or nameLower:find("tase", 1, true)
+        or nameLower:find("baton", 1, true)
+end
+
+local function isFirearmTool(tool)
+    if not tool or not tool:IsA("Tool") then return false end
+    local n = tool.Name:lower()
+    if isBlockedNonWeaponTool(n) then return false end
+    return n:find("m4a1", 1, true)
+        or n:find("mp5", 1, true)
+        or n:find("ak-47", 1, true)
+        or n:find("ak47", 1, true)
+        or n:find("fal", 1, true)
+        or n:find("m700", 1, true)
+        or n:find("remington 870", 1, true)
+        or n:find("remington", 1, true)
+        or n:find("m9", 1, true)
+        or n:find("revolver", 1, true)
+end
+
 local function writeTableValue(tbl, key, newVal)
     if type(tbl) ~= "table" then return false end
+    if type(isfrozen) == "function" then
+        local okF, frozen = pcall(isfrozen, tbl)
+        if okF and frozen then return false end
+    end
     if type(isreadonly) == "function" then
         local okRo, ro = pcall(isreadonly, tbl)
-        if okRo and ro then
-            return false
-        end
+        if okRo and ro then return false end
     end
 
     local ok = pcall(function()
@@ -145,49 +248,39 @@ local function writeTableValue(tbl, key, newVal)
     return ok
 end
 
-local function patchWeaponTable(tbl, doReload, doFireRate, doAuto)
-    if type(tbl) ~= "table" then return 0 end
+local function patchWeaponTableSafe(tbl, doReload, doFireRate, doAuto, visited, depth)
+    depth = (depth or 0) + 1
+    if depth > 4 or type(tbl) ~= "table" then return 0 end
+    visited = visited or {}
+    if visited[tbl] then return 0 end
+    visited[tbl] = true
+
     local changed = 0
     local delayVal = getTargetDelay()
 
     for k, v in pairs(tbl) do
-        if type(v) == "number" then
-            if doFireRate and isFireKey(k) and v ~= delayVal then
-                if writeTableValue(tbl, k, delayVal) then
-                    changed += 1
-                end
+        if type(v) == "table" then
+            changed += patchWeaponTableSafe(v, doReload, doFireRate, doAuto, visited, depth)
+        elseif type(v) == "number" then
+            if doFireRate and isFireKey(k) and math.abs(v - delayVal) > 1e-4 then
+                if writeTableValue(tbl, k, delayVal) then changed += 1 end
             elseif doReload and isReloadKey(k) and v > 0.01 then
-                if writeTableValue(tbl, k, 0.01) then
-                    changed += 1
-                end
+                if writeTableValue(tbl, k, 0.01) then changed += 1 end
             elseif doReload and isAmmoKey(k) and v < 999 then
-                if writeTableValue(tbl, k, 999) then
-                    changed += 1
-                end
+                if writeTableValue(tbl, k, 999) then changed += 1 end
             end
         elseif type(v) == "boolean" then
             local kl = tostring(k):lower()
             if doFireRate and (kl == "debounce" or kl == "cooldown" or kl == "shooting") and v then
-                if writeTableValue(tbl, k, false) then
-                    changed += 1
-                end
+                if writeTableValue(tbl, k, false) then changed += 1 end
             elseif doAuto and isAutoKey(kl) then
-                local desired = true
-                if kl:find("semi") ~= nil then
-                    desired = false
-                end
-                if v ~= desired and writeTableValue(tbl, k, desired) then
-                    changed += 1
-                end
+                local desired = (kl:find("semi") == nil)
+                if v ~= desired and writeTableValue(tbl, k, desired) then changed += 1 end
             end
-        elseif type(v) == "string" then
-            if doAuto and isAutoKey(k) then
-                local vl = v:lower()
-                if vl ~= "auto" and vl ~= "automatic" then
-                    if writeTableValue(tbl, k, "Auto") then
-                        changed += 1
-                    end
-                end
+        elseif type(v) == "string" and doAuto and isAutoKey(k) then
+            local vl = v:lower()
+            if vl ~= "auto" and vl ~= "automatic" and writeTableValue(tbl, k, "Auto") then
+                changed += 1
             end
         end
     end
@@ -197,7 +290,7 @@ end
 
 local function scanHighUncGc(forceScan)
     local now = tick()
-    if not forceScan and (now - state.lastGcScanTime) < 4 then
+    if not forceScan and (now - state.lastGcScanTime) < 6 then
         return
     end
     state.lastGcScanTime = now
@@ -280,10 +373,10 @@ function favenAI:Try(context, fn, notifyOnError, throttleKey)
     return true, nil
 end
 
-function favenAI:InspectTool(tool)
+function favenAI:InspectTool(tool): number
     if not tool or not tool:IsA("Tool") then
         self:Log("WARN", "Inspect skipped: Equip a Tool first.", true, "no_tool_inspect")
-        return nil
+        return 0
     end
 
     local attrCount = 0
@@ -329,107 +422,118 @@ function favenAI:InspectTool(tool)
 end
 
 function favenAI:ApplyWeaponMods(char, doReload, doFireRate, forceGc, doAuto)
+    if state.isApplyingWeaponMods then return end
     if not char then
         self:Log("WARN", "Weapon Mods skipped: Character missing.", true, "no_char_wmod")
         return
     end
 
-    local totalChanges = 0
-    local delayVal = getTargetDelay()
+    state.isApplyingWeaponMods = true
+    local ok, err = pcall(function()
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local backpack = LocalPlayer:FindFirstChild("Backpack")
+        local prevEquipped = char:FindFirstChildOfClass("Tool")
 
-    for _, item in ipairs(char:GetChildren()) do
-        if item:IsA("Tool") then
-            if item.GetAttribute and item.SetAttribute then
-                for attrName, attrVal in pairs(item:GetAttributes()) do
+        local firearms = {}
+        for _, container in ipairs({ char, backpack }) do
+            if container then
+                for _, item in ipairs(container:GetChildren()) do
+                    if isFirearmTool(item) then
+                        table.insert(firearms, item)
+                    end
+                end
+            end
+        end
+
+        for _, tool in ipairs(firearms) do
+            if hum and hum.Health > 0 then
+                pcall(function() hum:EquipTool(tool) end)
+                task.wait(0.04)
+            end
+        end
+
+        local totalChanges = 0
+        local delayVal = getTargetDelay()
+
+        for _, tool in ipairs(firearms) do
+            if tool.GetAttribute and tool.SetAttribute then
+                for attrName, attrVal in pairs(tool:GetAttributes()) do
                     if type(attrVal) == "number" then
                         if doFireRate and isFireKey(attrName) then
-                            item:SetAttribute(attrName, delayVal)
+                            tool:SetAttribute(attrName, delayVal)
                             totalChanges += 1
                         elseif doReload and isReloadKey(attrName) then
-                            item:SetAttribute(attrName, 0.01)
+                            tool:SetAttribute(attrName, 0.01)
                             totalChanges += 1
                         elseif doReload and isAmmoKey(attrName) then
-                            item:SetAttribute(attrName, 999)
+                            tool:SetAttribute(attrName, 999)
                             totalChanges += 1
                         end
-                    elseif type(attrVal) == "boolean" then
-                        local al = tostring(attrName):lower()
-                        if doAuto and isAutoKey(al) then
-                            local autoBool = true
-                            if al:find("semi") ~= nil then
-                                autoBool = false
-                            end
-                            item:SetAttribute(attrName, autoBool)
-                            totalChanges += 1
-                        end
-                    elseif type(attrVal) == "string" then
-                        if doAuto and isAutoKey(attrName) then
-                            item:SetAttribute(attrName, "Auto")
-                            totalChanges += 1
-                        end
+                    elseif type(attrVal) == "boolean" and doAuto and isAutoKey(attrName) then
+                        tool:SetAttribute(attrName, tostring(attrName):lower():find("semi") == nil)
+                        totalChanges += 1
+                    elseif type(attrVal) == "string" and doAuto and isAutoKey(attrName) then
+                        tool:SetAttribute(attrName, "Auto")
+                        totalChanges += 1
                     end
                 end
             end
 
-            for _, desc in ipairs(item:GetDescendants()) do
+            for _, desc in ipairs(tool:GetDescendants()) do
                 local lname = desc.Name:lower()
                 if desc:IsA("IntValue") or desc:IsA("NumberValue") then
                     if doReload and isAmmoKey(lname) then
-                        desc.Value = 999
-                        totalChanges += 1
+                        desc.Value = 999; totalChanges += 1
                     elseif doReload and isReloadKey(lname) then
-                        desc.Value = 0.01
-                        totalChanges += 1
+                        desc.Value = 0.01; totalChanges += 1
                     elseif doFireRate and isFireKey(lname) then
-                        desc.Value = delayVal
-                        totalChanges += 1
+                        desc.Value = delayVal; totalChanges += 1
                     end
                 elseif desc:IsA("BoolValue") then
                     if doFireRate and (lname == "debounce" or lname == "cooldown") then
-                        desc.Value = false
-                        totalChanges += 1
+                        desc.Value = false; totalChanges += 1
                     elseif doAuto and isAutoKey(lname) then
-                        local autoBool = true
-                        if lname:find("semi") ~= nil then
-                            autoBool = false
-                        end
-                        desc.Value = autoBool
-                        totalChanges += 1
+                        desc.Value = (lname:find("semi") == nil); totalChanges += 1
                     end
-                elseif desc:IsA("StringValue") then
-                    if doAuto and isAutoKey(lname) then
-                        desc.Value = "Auto"
-                        totalChanges += 1
-                    end
+                elseif desc:IsA("StringValue") and doAuto and isAutoKey(lname) then
+                    desc.Value = "Auto"; totalChanges += 1
                 elseif desc:IsA("ModuleScript") then
                     self:Try("PatchModule:" .. desc.Name, function()
                         local modData = require(desc)
                         if type(modData) == "table" then
-                            totalChanges += patchWeaponTable(modData, doReload, doFireRate, doAuto)
+                            totalChanges += patchWeaponTableSafe(modData, doReload, doFireRate, doAuto, {}, 0)
                         end
                     end, false)
                 end
             end
         end
-    end
 
-    scanHighUncGc(forceGc)
-
-    for _, tbl in ipairs(state.cachedWeaponTables) do
-        if type(tbl) == "table" then
-            totalChanges += patchWeaponTable(tbl, doReload, doFireRate, doAuto)
+        if forceGc then
+            scanHighUncGc(true)
         end
-    end
 
-    if totalChanges == 0 then
-        self:Log("WARN", "No mutable gun tables matched; server may lock stats.", true, "server_gun_stats")
-    else
-        self:Log("OK", string.format("Patched %d value(s) (%d RPS).", totalChanges, state.weaponFireRate), true, "wmod_ok")
+        for _, tbl in ipairs(state.cachedWeaponTables) do
+            totalChanges += patchWeaponTableSafe(tbl, doReload, doFireRate, doAuto, {}, 0)
+        end
+
+        if prevEquipped and isFirearmTool(prevEquipped) and hum and hum.Health > 0 then
+            pcall(function() hum:EquipTool(prevEquipped) end)
+        end
+
+        if totalChanges == 0 then
+            self:Log("WARN", "No mutable gun tables matched; server may lock stats.", true, "server_gun_stats")
+        else
+            self:Log("OK", string.format("Patched %d value(s) (%d RPS).", totalChanges, state.weaponFireRate), true, "wmod_ok")
+        end
+    end)
+    state.isApplyingWeaponMods = false
+    if not ok then
+        self:Log("ERROR", "ApplyWeaponMods -> " .. tostring(err), true, "wmod_err")
     end
 end
 
 local function isToolOutOfAmmo(tool)
-    if not tool or not tool:IsA("Tool") then return false end
+    if not isFirearmTool(tool) then return false end
 
     if tool.GetAttribute then
         for attrName, attrVal in pairs(tool:GetAttributes()) do
@@ -460,11 +564,13 @@ end
 
 local function pressReloadKeyR()
     if UserInputService:GetFocusedTextBox() then return end
-    pcall(function()
-        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.R, false, game)
-        task.wait(0.03)
-        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.R, false, game)
-    end)
+    if VirtualInputManager and VirtualInputManager.SendKeyEvent then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.R, false, game)
+            task.wait(0.03)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.R, false, game)
+        end)
+    end
 end
 
 function favenAI:PrintDiagnostics()
@@ -687,18 +793,30 @@ local function invokeArrestPlayerRemote(targetPlr, durationArg)
 end
 
 local function isPreferredHeavyOrAutoGun(nameLower)
-    return nameLower:find("mp5")
-        or nameLower:find("ak-47")
-        or nameLower:find("ak47")
-        or nameLower:find("fal")
-        or nameLower:find("m4a1")
-        or nameLower:find("remington 870")
-        or nameLower:find("remington")
+    return nameLower:find("mp5", 1, true)
+        or nameLower:find("ak-47", 1, true)
+        or nameLower:find("ak47", 1, true)
+        or nameLower:find("fal", 1, true)
+        or nameLower:find("m4a1", 1, true)
+        or nameLower:find("remington 870", 1, true)
+        or nameLower:find("remington", 1, true)
 end
 
 local function isRegularSidearm(nameLower)
-    return nameLower:find("m9")
-        or nameLower:find("revolver")
+    return nameLower:find("m9", 1, true)
+        or nameLower:find("revolver", 1, true)
+end
+
+local function getPriorityGunScore(nameLower)
+    if nameLower:find("fal", 1, true) then return 100 end
+    if nameLower:find("m4a1", 1, true) then return 95 end
+    if nameLower:find("mp5", 1, true) then return 90 end
+    if nameLower:find("ak-47", 1, true) or nameLower:find("ak47", 1, true) then return 85 end
+    if nameLower:find("remington 870", 1, true) or nameLower:find("remington", 1, true) then return 80 end
+    if nameLower:find("m700", 1, true) then return 70 end
+    if nameLower:find("revolver", 1, true) then return 50 end
+    if nameLower:find("m9", 1, true) then return 45 end
+    return 0
 end
 
 local function selectCombatWeaponTool(char)
@@ -707,59 +825,53 @@ local function selectCombatWeaponTool(char)
 
     local allTools = {}
     for _, item in ipairs(char:GetChildren()) do
-        if item:IsA("Tool") then
+        if isFirearmTool(item) then
             table.insert(allTools, item)
         end
     end
     if backpack then
         for _, item in ipairs(backpack:GetChildren()) do
-            if item:IsA("Tool") then
+            if isFirearmTool(item) then
                 table.insert(allTools, item)
             end
         end
     end
 
-    local priorityOrder = {
-        function(n) return n:find("mp5") ~= nil end,
-        function(n) return (n:find("ak-47") or n:find("ak47")) ~= nil end,
-        function(n) return n:find("fal") ~= nil end,
-        function(n) return n:find("m4a1") ~= nil end,
-        function(n) return (n:find("remington 870") or n:find("remington")) ~= nil end,
-    }
+    local bestTool = nil
+    local bestScore = 0
 
-    for _, matcher in ipairs(priorityOrder) do
-        for _, tool in ipairs(allTools) do
-            if matcher(tool.Name:lower()) then
-                if tool.Parent ~= char then
-                    tool.Parent = char
-                end
-                return tool
-            end
+    for _, tool in ipairs(allTools) do
+        local score = getPriorityGunScore(tool.Name:lower())
+        if score > bestScore then
+            bestScore = score
+            bestTool = tool
         end
     end
 
-    if #allTools == 1 then
-        local onlyTool = allTools[1]
-        if isRegularSidearm(onlyTool.Name:lower()) then
-            if onlyTool.Parent ~= char then
-                onlyTool.Parent = char
-            end
-            favenAI:ApplyWeaponMods(char, false, true, false, true)
-            return onlyTool
+    if bestTool then
+        if bestTool.Parent ~= char then
+            bestTool.Parent = char
         end
+        if isRegularSidearm(bestTool.Name:lower()) and state.autoFastFireEnabled and not state.isApplyingWeaponMods then
+            favenAI:ApplyWeaponMods(char, false, true, false, true)
+        end
+        return bestTool
     end
 
     return nil
 end
 
 local function getBulletOrigin(char, tool)
+    local head = char and char:FindFirstChild("Head")
+    if head and state.wallbangAnywhereEnabled then
+        return head.Position
+    end
     if tool then
         local muzzle = tool:FindFirstChild("Muzzle", true) or tool:FindFirstChild("Handle")
         if muzzle and muzzle:IsA("BasePart") then
             return muzzle.Position
         end
     end
-    local head = char and char:FindFirstChild("Head")
     if head then
         return head.Position
     end
@@ -767,14 +879,24 @@ local function getBulletOrigin(char, tool)
     return hrp and hrp.Position or Vector3.new(0, 0, 0)
 end
 
-local function fireWeaponAtPart(char, targetPart)
+local function fireWeaponAtPart(char, targetPart, notifyOnMissing)
     if not char or not targetPart then return end
 
     local chosenTool = selectCombatWeaponTool(char)
     if not chosenTool then
-        favenAI:Log("WARN", "No valid combat gun available (MP5/AK-47/FAL/M4A1/Remington 870, or sole M9/Revolver).", true, "no_gun_autokill")
+        if notifyOnMissing ~= false and not state.notifiedNoCombatGun then
+            state.notifiedNoCombatGun = true
+            favenAI:Log(
+                "WARN",
+                "No valid combat gun available (MP5/AK-47/FAL/M4A1/Remington 870, or sole M9/Revolver).",
+                true,
+                "no_gun_autokill"
+            )
+        end
         return
     end
+
+    state.notifiedNoCombatGun = false
 
     local shootRemote = ShootEvent or (ReplicatedStorage:FindFirstChild("GunRemotes") and ReplicatedStorage.GunRemotes:FindFirstChild("ShootEvent"))
     if not shootRemote or not shootRemote:IsA("RemoteEvent") then
@@ -785,7 +907,7 @@ local function fireWeaponAtPart(char, targetPart)
     local origin = getBulletOrigin(char, chosenTool)
     local hitPos = targetPart.Position
     local lname = chosenTool.Name:lower()
-    local isShotgun = (lname:find("remington 870") ~= nil) or (lname:find("remington") ~= nil)
+    local isShotgun = (lname:find("remington 870", 1, true) ~= nil) or (lname:find("remington", 1, true) ~= nil)
     local rays = {}
 
     if isShotgun then
@@ -799,6 +921,119 @@ local function fireWeaponAtPart(char, targetPart)
     favenAI:Try("ShootEvent:" .. chosenTool.Name, function()
         shootRemote:FireServer(rays)
     end, false, "weapon_fire_err")
+end
+
+local function fireAllWeaponsAtPart(char, targetPart, notifyOnMissing)
+    if not char or not targetPart then return end
+
+    local shootRemote = ShootEvent
+        or (ReplicatedStorage:FindFirstChild("GunRemotes") and ReplicatedStorage.GunRemotes:FindFirstChild("ShootEvent"))
+    if not shootRemote or not shootRemote:IsA("RemoteEvent") then
+        favenAI:Log("ERROR", "GunRemotes.ShootEvent missing.", true, "no_shoot_remote")
+        return
+    end
+
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    local candidates = {}
+    local seen = {}
+
+    local function collectFrom(container)
+        if not container then return end
+        for _, item in ipairs(container:GetChildren()) do
+            if isFirearmTool(item) and not seen[item] then
+                seen[item] = true
+                table.insert(candidates, item)
+            end
+        end
+    end
+
+    collectFrom(char)
+    collectFrom(backpack)
+
+    table.sort(candidates, function(a, b)
+        return getPriorityGunScore(a.Name:lower()) > getPriorityGunScore(b.Name:lower())
+    end)
+
+    if #candidates == 0 then
+        fireWeaponAtPart(char, targetPart, notifyOnMissing)
+        return
+    end
+
+    state.notifiedNoCombatGun = false
+
+    local now = tick()
+    local delayVal = getTargetDelay()
+    local firedAny = false
+    local hum = char:FindFirstChildOfClass("Humanoid")
+
+    for _, tool in ipairs(candidates) do
+        if not tool.Parent then continue end
+
+        if isToolOutOfAmmo(tool) then
+            local lastReload = state.perWeaponReloadTime[tool] or 0
+            if (now - lastReload) >= 0.45 then
+                state.perWeaponReloadTime[tool] = now
+                if tool.Parent ~= char and hum and hum.Health > 0 then
+                    pcall(function() hum:EquipTool(tool) end)
+                end
+                if state.autoReloadKeyEnabled then
+                    pressReloadKeyR()
+                end
+            end
+            continue
+        end
+
+        local lastShot = state.perWeaponCooldowns[tool] or 0
+        if (now - lastShot) < delayVal then
+            continue
+        end
+
+        state.perWeaponCooldowns[tool] = now
+        if tool.Parent ~= char then
+            pcall(function()
+                if hum and hum.Health > 0 then
+                    hum:EquipTool(tool)
+                else
+                    tool.Parent = char
+                end
+            end)
+        end
+
+        local origin = getBulletOrigin(char, tool)
+        local hitPos = targetPart.Position
+        local lname = tool.Name:lower()
+        local isShotgun = (lname:find("remington 870", 1, true) ~= nil) or (lname:find("remington", 1, true) ~= nil)
+        local rays = {}
+
+        if isShotgun then
+            for _ = 1, 5 do
+                table.insert(rays, { origin, hitPos, targetPart })
+            end
+        else
+            table.insert(rays, { origin, hitPos, targetPart })
+        end
+
+        local ok = favenAI:Try("ShootEvent:" .. tool.Name, function()
+            shootRemote:FireServer(rays)
+        end, false, "weapon_fire_err")
+
+        if ok then
+            firedAny = true
+        end
+    end
+
+    if not firedAny then
+        local anyReady = false
+        for _, tool in ipairs(candidates) do
+            if not isToolOutOfAmmo(tool) then
+                anyReady = true
+                break
+            end
+        end
+        if not anyReady then
+            fireWeaponAtPart(char, targetPart, notifyOnMissing)
+        end
+    end
 end
 
 local function setEquippedToolNoCollide(char)
@@ -820,7 +1055,7 @@ state.currentTarget = nil
 state.lastAttacker = nil
 state.aimlockKey = Enum.KeyCode.RightShift
 
-local toggleSound = Instance.new("Sound")
+local toggleSound = trackInstance(Instance.new("Sound"))
 toggleSound.SoundId = "rbxassetid://12221967"
 toggleSound.Volume = 1
 toggleSound.Parent = LocalPlayer:WaitForChild("PlayerGui")
@@ -831,7 +1066,7 @@ local function IsValidTarget(plr, filterTeam)
     local head = plr.Character:FindFirstChild("Head")
     if not hum or not head or hum.Health <= 0 then return false end
     if filterTeam and LocalPlayer.Team and plr.Team and LocalPlayer.Team == plr.Team then return false end
-    if plr.Character:FindFirstChildOfClass("ForceField") then return false end
+    if state.forcefieldCheckEnabled and plr.Character:FindFirstChildOfClass("ForceField") then return false end
     return true
 end
 
@@ -880,36 +1115,52 @@ end
 local function hookCharacterTools(char)
     if not char then return end
     setEquippedToolNoCollide(char)
-    char.ChildAdded:Connect(function(child)
+    trackConn(char.ChildAdded:Connect(function(child)
         if child:IsA("Tool") then
+            if isFirearmTool(child) then
+                state.notifiedNoCombatGun = false
+            end
             setEquippedToolNoCollide(char)
-            if state.autoFastFireEnabled then
+            if state.autoFastFireEnabled and not state.isApplyingWeaponMods and isFirearmTool(child) then
                 task.wait(0.1)
-                favenAI:ApplyWeaponMods(char, false, true, true, false)
+                favenAI:ApplyWeaponMods(char, false, true, false, false)
             end
         end
-    end)
+    end))
+
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if backpack then
+        trackConn(backpack.ChildAdded:Connect(function(child)
+            if child:IsA("Tool") and isFirearmTool(child) then
+                state.notifiedNoCombatGun = false
+                if state.autoFastFireEnabled and not state.isApplyingWeaponMods then
+                    task.wait(0.1)
+                    favenAI:ApplyWeaponMods(LocalPlayer.Character or char, false, true, false, false)
+                end
+            end
+        end))
+    end
 end
 
 if LocalPlayer.Character then
     hookCharacterTools(LocalPlayer.Character)
 end
 
-LocalPlayer.CharacterAdded:Connect(function(char)
+trackConn(LocalPlayer.CharacterAdded:Connect(function(char)
     hookCharacterTools(char)
 
     local hum = char:WaitForChild("Humanoid")
-    hum.HealthChanged:Connect(function()
+    trackConn(hum.HealthChanged:Connect(function()
         if hum.Health < hum.MaxHealth then
             local attacker = hum:FindFirstChild("creator")
             if attacker and attacker.Value and attacker.Value ~= LocalPlayer then
                 state.lastAttacker = attacker.Value
             end
         end
-    end)
-end)
+    end))
+end))
 
-RunService.RenderStepped:Connect(function()
+trackConn(RunService.RenderStepped:Connect(function()
     if state.aiming and state.aimlockMode ~= "None" then
         if state.aimlockMode == "Guard/Crim Aimlock" and state.lastAttacker and IsValidTarget(state.lastAttacker, false) then
             state.currentTarget = state.lastAttacker
@@ -925,7 +1176,7 @@ RunService.RenderStepped:Connect(function()
             )
         end
     end
-end)
+end))
 
 state.currentWS = 24
 state.currentJP = 35
@@ -1031,6 +1282,8 @@ do
         end
     end
 
+    onCleanup(disableHitbox)
+
     playerConfigChan:Toggle("Hitbox Extender", false, function(stateVal)
         hitboxEnabled = stateVal
         if stateVal then
@@ -1047,6 +1300,7 @@ do
     local espEnabled = false
     local espData = {}
     local espPlayerAddedConn
+    local espPlayerRemovingConn
     local espHeartbeat
 
     local function clearESP(plr)
@@ -1160,7 +1414,7 @@ do
             setupPlayerESP(plr)
         end)
 
-        Players.PlayerRemoving:Connect(function(plr)
+        espPlayerRemovingConn = Players.PlayerRemoving:Connect(function(plr)
             clearESP(plr)
         end)
 
@@ -1201,6 +1455,11 @@ do
             espPlayerAddedConn = nil
         end
 
+        if espPlayerRemovingConn then
+            espPlayerRemovingConn:Disconnect()
+            espPlayerRemovingConn = nil
+        end
+
         if espHeartbeat then
             espHeartbeat:Disconnect()
             espHeartbeat = nil
@@ -1210,6 +1469,8 @@ do
             clearESP(plr)
         end
     end
+
+    onCleanup(disableESP)
 
     playerConfigChan:Toggle("ESP", false, function(stateVal)
         if stateVal then
@@ -1229,7 +1490,7 @@ do
         infJumpEnabled = stateVal
     end, "pl.inf_jump")
 
-    UserInputService.JumpRequest:Connect(function()
+    trackConn(UserInputService.JumpRequest:Connect(function()
         if infJumpEnabled then
             local char = LocalPlayer.Character
             if not char then return end
@@ -1239,7 +1500,7 @@ do
                 hum:ChangeState(Enum.HumanoidStateType.Jumping)
             end
         end
-    end)
+    end))
 
     playerConfigChan:Seperator()
 end
@@ -1250,7 +1511,7 @@ end, "pl.auto_respawn")
 
 playerConfigChan:Seperator()
 
-RunService.Heartbeat:Connect(function()
+trackConn(RunService.Heartbeat:Connect(function()
     local char = LocalPlayer.Character
     if not char then return end
 
@@ -1268,7 +1529,7 @@ RunService.Heartbeat:Connect(function()
 
     hum.WalkSpeed = state.currentWS
     hum.JumpPower = state.currentJP
-end)
+end))
 
 state.selectedTargetPlayer = nil
 state.playerConfigEnabled = false
@@ -1291,6 +1552,7 @@ state.lastKeycardAuraTick = 0
 state.wasUnderFistAura = false
 state.undergroundSideSign = 1
 state.lastUndergroundSwitch = 0
+state.orbitAngle = 0
 
 state.cachedKeycards = {}
 state.keycardDescConn = nil
@@ -1306,6 +1568,14 @@ state.selectedWeapon = nil
 state.weaponCoolingDown = false
 state.autoGrabWeaponsEnabled = false
 state.autoGrabRunning = false
+
+onCleanup(function()
+    state.autoGrabWeaponsEnabled = false
+    if state.keycardDescConn then
+        state.keycardDescConn:Disconnect()
+        state.keycardDescConn = nil
+    end
+end)
 
 targetPlayerChan:Textbox("Target Player", "Enter PlayerName", true, function(text)
     local matched = findPlayerByNameOrDisplay(text)
@@ -1352,6 +1622,9 @@ targetPlayerChan:Seperator()
 
 targetPlayerChan:Toggle("Auto Kill", false, function(stateVal)
     state.autoKillEnabled = stateVal
+    if stateVal then
+        state.notifiedNoCombatGun = false
+    end
 end, "pl.auto_kill")
 
 targetPlayerChan:Seperator()
@@ -1378,6 +1651,12 @@ autoArrestToggle = targetPlayerChan:Toggle("Auto Arrest", false, function(stateV
         end
     end
 end, "pl.auto_arrest")
+
+targetPlayerChan:Seperator()
+
+targetPlayerChan:Toggle("Forcefield Check", true, function(stateVal)
+    state.forcefieldCheckEnabled = stateVal
+end, "pl.forcefield_check")
 
 targetPlayerChan:Seperator()
 
@@ -1460,13 +1739,13 @@ local function hasCombatGunAvailable()
 
     local allTools = {}
     for _, item in ipairs(char:GetChildren()) do
-        if item:IsA("Tool") then
+        if isFirearmTool(item) then
             table.insert(allTools, item)
         end
     end
     if backpack then
         for _, item in ipairs(backpack:GetChildren()) do
-            if item:IsA("Tool") then
+            if isFirearmTool(item) then
                 table.insert(allTools, item)
             end
         end
@@ -1698,15 +1977,17 @@ foodChan:Toggle("Auto Eat", false, function(stateVal)
     state.autoEatEnabled = stateVal
 end, "pl.auto_eat")
 
-local function grabSingleGunAtPosition(targetPos)
-    if state.weaponCoolingDown then return false end
+local function grabSingleGunAtPosition(targetPos, ignoreCooldown)
+    if not ignoreCooldown and state.weaponCoolingDown then return false end
 
     local char = LocalPlayer.Character
     if not char then return false end
     local hrp = char:FindFirstChild("HumanoidRootPart")
     if not hrp then return false end
 
-    state.weaponCoolingDown = true
+    if not ignoreCooldown then
+        state.weaponCoolingDown = true
+    end
 
     local originalCF = hrp.CFrame
     local hum = char:FindFirstChildOfClass("Humanoid")
@@ -1739,10 +2020,13 @@ local function grabSingleGunAtPosition(targetPos)
     end, false, "grab_gun_err")
 
     fixCharacterState()
+    state.notifiedNoCombatGun = false
 
-    task.delay(3.2, function()
-        state.weaponCoolingDown = false
-    end)
+    if not ignoreCooldown then
+        task.delay(3.2, function()
+            state.weaponCoolingDown = false
+        end)
+    end
 
     return true
 end
@@ -1766,7 +2050,7 @@ local function getBestWeapon()
         targetPos = ownsGamePass(643697197) and m4Pos or mp5Pos
     end
 
-    grabSingleGunAtPosition(targetPos)
+    grabSingleGunAtPosition(targetPos, false)
 end
 
 local function resetTargetState(char)
@@ -1777,18 +2061,15 @@ local function resetTargetState(char)
     state.isExecutingTargetAction = false
 end
 
-local function getUndergroundStrafeCFrame(targetHrp, now)
-    if now - state.lastUndergroundSwitch >= 0.5 then
-        state.lastUndergroundSwitch = now
-        state.undergroundSideSign = -state.undergroundSideSign
-    end
-
-    local sideOffset = targetHrp.CFrame.RightVector * (4 * state.undergroundSideSign)
-    local pos = targetHrp.Position + Vector3.new(0, -5, 0) + sideOffset
+local function getOrbitCFrame(targetHrp, now, radius, speed, yOffset)
+    state.orbitAngle = (state.orbitAngle + (speed * 0.016)) % (math.pi * 2)
+    local angle = state.orbitAngle + (math.sin(now * 0.5) * 0.15)
+    local offset = Vector3.new(math.cos(angle) * radius, yOffset or 0, math.sin(angle) * radius)
+    local pos = targetHrp.Position + offset
     return CFrame.new(pos, targetHrp.Position)
 end
 
-RunService.Heartbeat:Connect(function()
+trackConn(RunService.Heartbeat:Connect(function()
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1796,7 +2077,7 @@ RunService.Heartbeat:Connect(function()
 
     if state.autoReloadKeyEnabled and char and hum and hum.Health > 0 and now - state.lastAutoReloadPress >= 0.4 then
         for _, item in ipairs(char:GetChildren()) do
-            if item:IsA("Tool") and isToolOutOfAmmo(item) then
+            if isFirearmTool(item) and isToolOutOfAmmo(item) then
                 state.lastAutoReloadPress = now
                 pressReloadKeyR()
                 break
@@ -1939,6 +2220,10 @@ RunService.Heartbeat:Connect(function()
 
     if not char or not hrp or not hum or hum.Health <= 0 then return end
 
+    if state.forcefieldCheckEnabled and targetChar:FindFirstChildOfClass("ForceField") then
+        return
+    end
+
     if state.autoArrestEnabled then
         local hasCuffs = hasArrestTools(char)
         if not hasCuffs then
@@ -1977,7 +2262,7 @@ RunService.Heartbeat:Connect(function()
                 part.CanCollide = false
             end
         end
-        hrp.CFrame = getUndergroundStrafeCFrame(targetHrp, now)
+        hrp.CFrame = getOrbitCFrame(targetHrp, now, 4.5, 6.5, 0)
         hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 
@@ -1992,8 +2277,14 @@ RunService.Heartbeat:Connect(function()
             end, false, "autofist_err")
         end
     elseif state.autoKillEnabled then
-        local behindCF = targetHrp.CFrame * CFrame.new(0, 0, 2)
-        hrp.CFrame = CFrame.new(behindCF.Position, targetHrp.Position)
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = false
+            end
+        end
+        hrp.CFrame = getOrbitCFrame(targetHrp, now, 14, 4.2, 2.5)
+        hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 
         if not hasCombatGunAvailable() then
             getBestWeapon()
@@ -2001,7 +2292,7 @@ RunService.Heartbeat:Connect(function()
 
         if now - state.lastAutoKillFire >= getTargetDelay() then
             state.lastAutoKillFire = now
-            fireWeaponAtPart(char, targetTorso)
+            fireAllWeaponsAtPart(char, targetTorso, true)
         end
     elseif state.autoArrestEnabled then
         state.wasUnderFistAura = true
@@ -2010,14 +2301,16 @@ RunService.Heartbeat:Connect(function()
                 part.CanCollide = false
             end
         end
-        hrp.CFrame = getUndergroundStrafeCFrame(targetHrp, now)
+        local snapDir = (hrp.Position - targetHrp.Position)
+        local flatDir = snapDir.Magnitude > 0.1 and snapDir.Unit or Vector3.new(0, 0, 1)
+        hrp.CFrame = CFrame.new(targetHrp.Position + (flatDir * 2.2), targetHrp.Position)
         hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 
-        if now - state.lastInteractInvoke >= 0.22 then
+        if now - state.lastInteractInvoke >= 0.18 then
             state.lastInteractInvoke = now
             taseTargetPlayer(char, state.selectedTargetPlayer, targetChar)
-            task.wait(0.08)
+            task.wait(0.05)
             equipArrestTool(char)
             local okArrest, arrestRes = invokeArrestPlayerRemote(state.selectedTargetPlayer, 1)
             local arrestedTeam = state.selectedTargetPlayer.Team and state.selectedTargetPlayer.Team.Name:lower()
@@ -2040,7 +2333,7 @@ RunService.Heartbeat:Connect(function()
         fixCharacterState()
         state.isExecutingTargetAction = false
     end
-end)
+end))
 
 do
     local FLYING = false
@@ -2109,13 +2402,13 @@ do
                     end
 
                     if hasInput then
-                        BV.Velocity = (((camera.CFrame.LookVector * (CONTROL.F + CONTROL.B)) + 
-                                      ((camera.CFrame * CFrame.new(CONTROL.L + CONTROL.R, 0, 0).p) - camera.CFrame.p)) * SPEED) + 
+                        BV.Velocity = (((camera.CFrame.LookVector * (CONTROL.F + CONTROL.B)) +
+                                      ((camera.CFrame * CFrame.new(CONTROL.L + CONTROL.R, 0, 0).p) - camera.CFrame.p)) * SPEED) +
                                       (Vector3.new(0, 1, 0) * (CONTROL.Q + CONTROL.E) * SPEED)
                         lCONTROL = {F = CONTROL.F, B = CONTROL.B, L = CONTROL.L, R = CONTROL.R, Q = CONTROL.Q, E = CONTROL.E}
                     elseif SPEED ~= 0 then
-                        BV.Velocity = (((camera.CFrame.LookVector * (lCONTROL.F + lCONTROL.B)) + 
-                                      ((camera.CFrame * CFrame.new(lCONTROL.L + lCONTROL.R, 0, 0).p) - camera.CFrame.p)) * SPEED) + 
+                        BV.Velocity = (((camera.CFrame.LookVector * (lCONTROL.F + lCONTROL.B)) +
+                                      ((camera.CFrame * CFrame.new(lCONTROL.L + lCONTROL.R, 0, 0).p) - camera.CFrame.p)) * SPEED) +
                                       (Vector3.new(0, 1, 0) * (lCONTROL.Q + lCONTROL.E) * SPEED)
                     else
                         BV.Velocity = Vector3.new(0, 0, 0)
@@ -2170,16 +2463,20 @@ do
 
     local function NOFLY()
         FLYING = false
-        if flyKeyDown or flyKeyUp then 
-            flyKeyDown:Disconnect() 
+        if flyKeyDown then
+            flyKeyDown:Disconnect()
             flyKeyDown = nil
-            flyKeyUp:Disconnect() 
+        end
+        if flyKeyUp then
+            flyKeyUp:Disconnect()
             flyKeyUp = nil
         end
         if LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass('Humanoid') then
             LocalPlayer.Character:FindFirstChildOfClass('Humanoid').PlatformStand = false
         end
     end
+
+    onCleanup(NOFLY)
 
     vehicleChannel:Toggle("Vehicle Fly", false, function(bool)
         if bool then
@@ -2215,6 +2512,14 @@ do
     local floatPlatform = nil
     local floatHeightOffset = 0
 
+    onCleanup(function()
+        vehicleFloatEnabled = false
+        if floatPlatform then
+            floatPlatform:Destroy()
+            floatPlatform = nil
+        end
+    end)
+
     vehicleChannel:Toggle("Vehicle Float", false, function(stateVal)
         vehicleFloatEnabled = stateVal
         if not stateVal and floatPlatform then
@@ -2223,7 +2528,7 @@ do
         end
     end, "pl.vehicle_float")
 
-    UserInputService.InputBegan:Connect(function(input, processed)
+    trackConn(UserInputService.InputBegan:Connect(function(input, processed)
         if processed then return end
         if vehicleFloatEnabled then
             if input.KeyCode == Enum.KeyCode.Q then
@@ -2232,9 +2537,9 @@ do
                 floatHeightOffset -= 3
             end
         end
-    end)
+    end))
 
-    RunService.Heartbeat:Connect(function()
+    trackConn(RunService.Heartbeat:Connect(function()
         if not vehicleFloatEnabled then
             if floatPlatform then
                 floatPlatform:Destroy()
@@ -2275,14 +2580,16 @@ do
 
         local yOffset = seat and -4.2 or -3.5
         floatPlatform.CFrame = CFrame.new(anchorPart.Position + Vector3.new(0, yOffset + floatHeightOffset, 0))
-    end)
+    end))
 end
 
 do
     local flingTargetPlayer = nil
     local flingToggleEnabled = false
-    local flingPredictionScale = 0.16
+    local flingPredictionScale = 0.14
     local flingConn = nil
+    local flingExitConn = nil
+    local flingDiedConn = nil
     local savedFlingCFrame = nil
 
     local function getPartOrModelPosition(obj)
@@ -2357,6 +2664,32 @@ do
         return bestSeat
     end
 
+    local function triggerSpawnerFallback(spawner)
+        if not spawner then return false end
+        for _, desc in ipairs(spawner:GetDescendants()) do
+            if desc:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then
+                pcall(fireproximityprompt, desc)
+                return true
+            elseif desc:IsA("ClickDetector") and type(fireclickdetector) == "function" then
+                pcall(fireclickdetector, desc)
+                return true
+            end
+        end
+        return false
+    end
+
+    local function waitForSpawnedSeat(nearPos, timeout)
+        local deadline = tick() + (timeout or 4.0)
+        while tick() < deadline and flingToggleEnabled do
+            local seat = findAvailableVehicleSeat(nearPos, 75)
+            if seat and seat.Parent then
+                return seat
+            end
+            task.wait(0.15)
+        end
+        return nil
+    end
+
     local function sitInSeat(hum, root, seat)
         if not hum or not root or not seat then return false end
         hum.Sit = false
@@ -2413,12 +2746,18 @@ do
             return table.pack(interact:InvokeServer(spawner))
         end)
 
-        if ok and result and result[1] == "Wait for the cooldown" then
+        if not ok then
+            triggerSpawnerFallback(spawner)
+        elseif result and result[1] == "Wait for the cooldown" then
             favenAI:Log("WARN", "Car spawner is on cooldown.", true, "spawner_cd")
         end
 
-        task.wait(0.65)
-        local seat = findAvailableVehicleSeat(root.Position, 65)
+        local seat = waitForSpawnedSeat(root.Position, 4.0)
+        if not seat then
+            triggerSpawnerFallback(spawner)
+            seat = waitForSpawnedSeat(root.Position, 2.0)
+        end
+
         if seat then
             return sitInSeat(hum, root, seat)
         end
@@ -2484,6 +2823,14 @@ do
             flingConn:Disconnect()
             flingConn = nil
         end
+        if flingExitConn then
+            flingExitConn:Disconnect()
+            flingExitConn = nil
+        end
+        if flingDiedConn then
+            flingDiedConn:Disconnect()
+            flingDiedConn = nil
+        end
 
         local char = LocalPlayer.Character
         local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -2530,6 +2877,10 @@ do
         savedFlingCFrame = nil
     end
 
+    onCleanup(function()
+        stopFlingLoop(false)
+    end)
+
     local function moveVehicleToPosition(carModel, strikePart, targetCF)
         if carModel and carModel:IsA("Model") then
             pcall(function()
@@ -2538,6 +2889,30 @@ do
         elseif strikePart and strikePart:IsA("BasePart") then
             strikePart.CFrame = targetCF
         end
+    end
+
+    local function applyDirectedVehicleRam(carModel, strikePart, curRoot, targetRoot, predictionScale)
+        if not strikePart or not targetRoot then return end
+
+        if curRoot.Position.Y < 10 then
+            local safeCF = CFrame.new(targetRoot.Position + Vector3.new(0, 8, 0))
+            moveVehicleToPosition(carModel, strikePart, safeCF)
+            strikePart.AssemblyLinearVelocity = Vector3.new(0, 25, 0)
+            strikePart.AssemblyAngularVelocity = Vector3.zero
+            return
+        end
+
+        local predictedPos = targetRoot.Position + (targetRoot.AssemblyLinearVelocity * (predictionScale or 0.14))
+        local delta = predictedPos - strikePart.Position
+        local dist = delta.Magnitude
+        local dir = dist > 0.05 and delta.Unit or Vector3.new(0, 0, -1)
+
+        local ramPos = predictedPos - (dir * 3.5) + Vector3.new(0, 1.2, 0)
+        moveVehicleToPosition(carModel, strikePart, CFrame.lookAt(ramPos, predictedPos + (dir * 6)))
+
+        local speed = math.clamp(dist * 14, 110, 210)
+        strikePart.AssemblyLinearVelocity = (dir * speed) + Vector3.new(0, 35, 0)
+        strikePart.AssemblyAngularVelocity = Vector3.new(0, 8, 0)
     end
 
     local function startFlingLoop()
@@ -2576,6 +2951,18 @@ do
             task.wait(0.1)
             if not flingToggleEnabled then return end
 
+            flingExitConn = hum:GetPropertyChangedSignal("SeatPart"):Connect(function()
+                if flingToggleEnabled and not hum.SeatPart then
+                    stopFlingLoop(true)
+                end
+            end)
+
+            flingDiedConn = hum.Died:Connect(function()
+                if flingToggleEnabled then
+                    stopFlingLoop(false)
+                end
+            end)
+
             flingConn = RunService.Heartbeat:Connect(function()
                 if not flingToggleEnabled then
                     stopFlingLoop(true)
@@ -2592,6 +2979,7 @@ do
                 local curRoot = curChar and curChar:FindFirstChild("HumanoidRootPart")
                 local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
                 if not curChar or not curRoot or not curHum or curHum.Health <= 0 then
+                    stopFlingLoop(false)
                     return
                 end
 
@@ -2615,18 +3003,7 @@ do
                 end
 
                 setCharNoCollide(curChar, true)
-
-                local predictedPos = tRoot.Position + (tRoot.AssemblyLinearVelocity * flingPredictionScale)
-                local toTarget = predictedPos - strikePart.Position
-                local dist = toTarget.Magnitude
-                local dir = dist > 0.01 and toTarget.Unit or Vector3.new(0, 0, -1)
-
-                local ramCF = CFrame.lookAt(predictedPos - (dir * 1.5), predictedPos + (dir * 4))
-                moveVehicleToPosition(carModel, strikePart, ramCF)
-
-                local launchSpeed = dist < 12 and 420 or 260
-                strikePart.AssemblyLinearVelocity = (dir * launchSpeed) + Vector3.new(0, 190, 0)
-                strikePart.AssemblyAngularVelocity = Vector3.new(0, 45, 0)
+                applyDirectedVehicleRam(carModel, strikePart, curRoot, tRoot, flingPredictionScale)
             end)
         end)
     end
@@ -2665,7 +3042,7 @@ do
         end
     end)
 
-    Players.PlayerRemoving:Connect(function(plr)
+    trackConn(Players.PlayerRemoving:Connect(function(plr)
         if flingTargetPlayer == plr then
             flingTargetPlayer = nil
             if flingToggleEnabled then
@@ -2674,7 +3051,7 @@ do
                 favenAI:Log("INFO", "Target left the game; Fling stopped.", true, "fling_rem")
             end
         end
-    end)
+    end))
 end
 
 do
@@ -2724,14 +3101,14 @@ do
     local coolDownTimer = 0
     local customSpawnCF = nil
 
-    LocalPlayer.CharacterAdded:Connect(function(char)
+    trackConn(LocalPlayer.CharacterAdded:Connect(function(char)
         if not customSpawnCF then return end
         task.wait(0.5)
         local hrp = char:WaitForChild("HumanoidRootPart", 5)
         if hrp then
             hrp.CFrame = customSpawnCF + Vector3.new(0, 3, 0)
         end
-    end)
+    end))
 
     local function executeTeleport(cf)
         if not cf or isCoolingDown then return end
@@ -2862,26 +3239,25 @@ do
 
     weaponTeleportsChan:Seperator()
 
-    local function hasGunMatching(keywords)
-        local char = LocalPlayer.Character
-        local backpack = LocalPlayer:FindFirstChild("Backpack")
-
-        local function checkContainer(container)
-            if not container then return false end
-            for _, item in ipairs(container:GetChildren()) do
-                if item:IsA("Tool") then
-                    local lname = item.Name:lower()
-                    for _, kw in ipairs(keywords) do
-                        if lname:find(kw, 1, true) then
-                            return true
+    local function countOwnedWeapons(keywords)
+        local count = 0
+        local containers = { LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }
+        for _, container in ipairs(containers) do
+            if container then
+                for _, item in ipairs(container:GetChildren()) do
+                    if isFirearmTool(item) then
+                        local lname = item.Name:lower()
+                        for _, kw in ipairs(keywords) do
+                            if lname:find(kw, 1, true) then
+                                count += 1
+                                break
+                            end
                         end
                     end
                 end
             end
-            return false
         end
-
-        return checkContainer(char) or checkContainer(backpack)
+        return count
     end
 
     local function waitForAliveCharacter()
@@ -2953,26 +3329,33 @@ do
                 local shottyKeywords = { "remington 870", "remington" }
                 local shottyPos = isCrim and Vector3.new(-938, 91, 2039) or Vector3.new(820, 97, 2229)
 
-                local missingPrimary = not hasGunMatching(primaryKeywords)
-                local missingShotty = not hasGunMatching(shottyKeywords)
+                local sidearmCount = countOwnedWeapons({ "m9", "revolver" })
+                local primaryCount = countOwnedWeapons(primaryKeywords)
+                local shottyCount = countOwnedWeapons(shottyKeywords)
+                local totalCombatGuns = primaryCount + shottyCount + sidearmCount
 
-                if missingPrimary or missingShotty then
-                    local startCF = hrp.CFrame
+                if totalCombatGuns < 2 and not state.weaponCoolingDown then
+                    local returnCF = hrp.CFrame
                     state.weaponCoolingDown = true
 
-                    if missingPrimary and state.autoGrabWeaponsEnabled then
+                    if primaryCount == 0 and totalCombatGuns < 2 and state.autoGrabWeaponsEnabled then
                         local curChar, curHrp, curHum = waitForAliveCharacter()
-                        if curChar and curHrp and curHum and not hasGunMatching(primaryKeywords) then
-                            grabGunAndReturnNow(curHrp, curHum, primaryPos, startCF)
-                            task.wait(0.7)
+                        if curChar and curHrp and curHum then
+                            grabGunAndReturnNow(curHrp, curHum, primaryPos, returnCF)
+                            task.wait(0.5)
                         end
                     end
 
-                    if hasGunMatching(primaryKeywords) and not hasGunMatching(shottyKeywords) and state.autoGrabWeaponsEnabled then
+                    sidearmCount = countOwnedWeapons({ "m9", "revolver" })
+                    primaryCount = countOwnedWeapons(primaryKeywords)
+                    shottyCount = countOwnedWeapons(shottyKeywords)
+                    totalCombatGuns = primaryCount + shottyCount + sidearmCount
+
+                    if shottyCount == 0 and totalCombatGuns < 2 and state.autoGrabWeaponsEnabled then
                         local curChar, curHrp, curHum = waitForAliveCharacter()
                         if curChar and curHrp and curHum then
-                            grabGunAndReturnNow(curHrp, curHum, shottyPos, startCF)
-                            task.wait(0.7)
+                            grabGunAndReturnNow(curHrp, curHum, shottyPos, curHum.Parent and returnCF or curHrp.CFrame)
+                            task.wait(0.5)
                         end
                     end
 
@@ -2999,11 +3382,11 @@ do
     weaponTeleportsChan:Seperator()
 
     weaponTeleportsChan:Button("Grab Guns", function()
-        if not state.selectedWeapon or state.weaponCoolingDown then return end
+        if not state.selectedWeapon then return end
         local targetPos = weaponLocations[state.selectedWeapon]
         if targetPos then
             task.spawn(function()
-                grabSingleGunAtPosition(targetPos)
+                grabSingleGunAtPosition(targetPos, true)
             end)
         end
     end)
@@ -3037,7 +3420,7 @@ do
 
     aimSettingsChannel:Seperator()
 
-    UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    trackConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
         if gameProcessed then return end
         if input.KeyCode == state.aimlockKey then
             if state.aimlockMode ~= "None" then
@@ -3046,51 +3429,34 @@ do
                 favenAI:Log("INFO", "Aimlock is " .. (state.aiming and "On" or "Off"), true, "aimlock_toggle")
             end
         end
-    end)
+    end))
 
     aimSettingsChannel:Seperator()
 
     local triggerbotEnabled = false
+    local triggerbotRange = 250
     local lastTriggerbotFire = 0
 
     aimSettingsChannel:Toggle("Triggerbot", false, function(stateVal)
         triggerbotEnabled = stateVal
     end, "pl.triggerbot")
 
-    local function hasLineOfSight(camPos, targetPart, targetChar)
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        local ignore = {}
-        if LocalPlayer.Character then
-            table.insert(ignore, LocalPlayer.Character)
-        end
-        params.FilterDescendantsInstances = ignore
-
-        local direction = targetPart.Position - camPos
-        local result = workspace:Raycast(camPos, direction, params)
-        if not result then
-            return true
-        end
-        return result.Instance and result.Instance:IsDescendantOf(targetChar)
-    end
-
-    local function getClosestEnemyInVision(cam)
-        if not cam then return nil end
-        local viewportCenter = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+    local function getClosestEnemyInRange(hrp, maxRange)
+        if not hrp then return nil end
+        local minRange = math.max(maxRange or 250, 150)
         local bestPart = nil
-        local bestDist = math.huge
+        local bestDist = minRange
 
         for _, plr in ipairs(Players:GetPlayers()) do
             if IsValidTarget(plr, true) and plr.Character then
-                local aimPart = plr.Character:FindFirstChild("Head") or plr.Character:FindFirstChild("Torso") or plr.Character:FindFirstChild("UpperTorso")
+                local aimPart = plr.Character:FindFirstChild("Head")
+                    or plr.Character:FindFirstChild("Torso")
+                    or plr.Character:FindFirstChild("UpperTorso")
                 if aimPart then
-                    local screenPos, onScreen = cam:WorldToViewportPoint(aimPart.Position)
-                    if onScreen and screenPos.Z > 0 and hasLineOfSight(cam.CFrame.Position, aimPart, plr.Character) then
-                        local distFromCenter = (Vector2.new(screenPos.X, screenPos.Y) - viewportCenter).Magnitude
-                        if distFromCenter < bestDist then
-                            bestDist = distFromCenter
-                            bestPart = aimPart
-                        end
+                    local dist = (aimPart.Position - hrp.Position).Magnitude
+                    if dist <= bestDist then
+                        bestDist = dist
+                        bestPart = aimPart
                     end
                 end
             end
@@ -3106,7 +3472,9 @@ do
 
         for _, plr in ipairs(Players:GetPlayers()) do
             if IsValidTarget(plr, true) and plr.Character then
-                local aimPart = plr.Character:FindFirstChild("Head") or plr.Character:FindFirstChild("Torso") or plr.Character:FindFirstChild("UpperTorso")
+                local aimPart = plr.Character:FindFirstChild("Head")
+                    or plr.Character:FindFirstChild("Torso")
+                    or plr.Character:FindFirstChild("UpperTorso")
                 if aimPart then
                     local dist = (aimPart.Position - hrp.Position).Magnitude
                     if dist < bestDist then
@@ -3122,37 +3490,30 @@ do
 
     local lastWallbangFire = 0
 
-    RunService.RenderStepped:Connect(function()
+    trackConn(RunService.RenderStepped:Connect(function()
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if not char or not hum or hum.Health <= 0 then return end
+        if not char or not hum or hum.Health <= 0 or not hrp then return end
 
         local now = tick()
 
         if triggerbotEnabled then
-            local cam = workspace.CurrentCamera
-            local aimPart = getClosestEnemyInVision(cam)
-            if aimPart then
-                local activeTool = selectCombatWeaponTool(char)
-                if activeTool and (now - lastTriggerbotFire >= getTargetDelay()) then
-                    lastTriggerbotFire = now
-                    fireWeaponAtPart(char, aimPart)
-                end
+            local aimPart = getClosestEnemyInRange(hrp, triggerbotRange)
+            if aimPart and (now - lastTriggerbotFire >= getTargetDelay()) then
+                lastTriggerbotFire = now
+                fireAllWeaponsAtPart(char, aimPart, false)
             end
         end
 
-        if state.wallbangAnywhereEnabled and hrp then
+        if state.wallbangAnywhereEnabled then
             local wallTargetPart = getNearestEnemyAnywhere(hrp)
-            if wallTargetPart then
-                local activeTool = selectCombatWeaponTool(char)
-                if activeTool and (now - lastWallbangFire >= getTargetDelay()) then
-                    lastWallbangFire = now
-                    fireWeaponAtPart(char, wallTargetPart)
-                end
+            if wallTargetPart and (now - lastWallbangFire >= getTargetDelay()) then
+                lastWallbangFire = now
+                fireAllWeaponsAtPart(char, wallTargetPart, false)
             end
         end
-    end)
+    end))
 end
 
 do
@@ -3186,7 +3547,7 @@ do
     weaponModsChan:Toggle("Auto Fast Fire", false, function(stateVal)
         state.autoFastFireEnabled = stateVal
         if stateVal then
-            favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, true, false)
+            favenAI:ApplyWeaponMods(LocalPlayer.Character, false, true, true, true)
         end
     end, "pl.auto_fast_fire")
 
@@ -3227,12 +3588,10 @@ do
         end
     end
 
-    RunService.Heartbeat:Connect(function()
-        if state.autoFastFireEnabled and LocalPlayer.Character then
+    trackConn(RunService.Heartbeat:Connect(function()
+        if state.autoFastFireEnabled and not state.isApplyingWeaponMods and LocalPlayer.Character then
             for _, tbl in ipairs(state.cachedWeaponTables) do
-                if type(tbl) == "table" then
-                    patchWeaponTable(tbl, false, true, false)
-                end
+                patchWeaponTableSafe(tbl, false, true, false, {}, 0)
             end
         end
 
@@ -3253,10 +3612,17 @@ do
                 end
             end
         end
-    end)
+    end))
 end
 
 do
+    onCleanup(function()
+        if _G.AntiAFKConnection then
+            _G.AntiAFKConnection:Disconnect()
+            _G.AntiAFKConnection = nil
+        end
+    end)
+
     settingsChannel:Toggle(
         "Anti AFK",
         false,
@@ -3284,6 +3650,13 @@ do
     settingsChannel:Seperator()
 
     local fullbrightLoop = nil
+
+    onCleanup(function()
+        if fullbrightLoop then
+            fullbrightLoop:Disconnect()
+            fullbrightLoop = nil
+        end
+    end)
 
     settingsChannel:Toggle(
         "Loop Day",
