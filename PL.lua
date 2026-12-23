@@ -115,6 +115,7 @@ local Lighting = game:GetService("Lighting")
 
 local GunRemotes = ReplicatedStorage:FindFirstChild("GunRemotes")
 local ShootEvent = GunRemotes and GunRemotes:FindFirstChild("ShootEvent")
+local PlayerTasedEvent = GunRemotes and GunRemotes:FindFirstChild("PlayerTased")
 local RemotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
 local InteractWithItem = RemotesFolder and RemotesFolder:FindFirstChild("InteractWithItem")
 local GiverPressed = RemotesFolder and RemotesFolder:FindFirstChild("GiverPressed")
@@ -164,6 +165,7 @@ local state = {
     autoReloadKeyEnabled = false,
     wallbangAnywhereEnabled = false,
     forcefieldCheckEnabled = true,
+    antiTaseEnabled = false,
     notifiedNoCombatGun = false,
     isApplyingWeaponMods = false,
     cachedWeaponTables = {},
@@ -171,6 +173,8 @@ local state = {
     lastAutoReloadPress = 0,
     perWeaponCooldowns = {},
     perWeaponReloadTime = {},
+    lastJitterTick = 0,
+    jitterSeed = 0,
     logs = {},
     maxLogs = 75,
     lastWarnTime = {}
@@ -588,6 +592,54 @@ end
 
 favenAI:Log("OK", "faven.lua initialized.", false)
 
+local tasedConnections = {}
+local antiTaseHooked = false
+
+local function setAntiTaseEnabled(enabled)
+    state.antiTaseEnabled = enabled
+    local remotes = ReplicatedStorage:FindFirstChild("GunRemotes")
+    local remote = PlayerTasedEvent or (remotes and remotes:FindFirstChild("PlayerTased"))
+    if not remote then return end
+
+    if type(getconnections) == "function" and remote.OnClientEvent then
+        local ok, conns = pcall(getconnections, remote.OnClientEvent)
+        if ok and type(conns) == "table" then
+            for _, conn in ipairs(conns) do
+                if enabled then
+                    if conn.Enabled ~= false then
+                        table.insert(tasedConnections, conn)
+                        pcall(function() conn:Disable() end)
+                    end
+                else
+                    pcall(function() conn:Enable() end)
+                end
+            end
+            if not enabled then
+                table.clear(tasedConnections)
+            end
+        end
+    end
+
+    if enabled and not antiTaseHooked and remote:IsA("RemoteEvent") then
+        antiTaseHooked = true
+        trackConn(remote.OnClientEvent:Connect(function(...)
+            if state.antiTaseEnabled and type(getconnections) == "function" then
+                local ok, conns = pcall(getconnections, remote.OnClientEvent)
+                if ok and type(conns) == "table" then
+                    for _, conn in ipairs(conns) do
+                        pcall(function() conn:Disable() end)
+                    end
+                end
+            end
+        end))
+    end
+end
+
+onCleanup(function()
+    state.antiTaseEnabled = false
+    setAntiTaseEnabled(false)
+end)
+
 local function ownsGamePass(passId)
     local ok, result = favenAI:Try("GamePassCheck:" .. tostring(passId), function()
         return MarketplaceService:UserOwnsGamePassAsync(LocalPlayer.UserId, passId)
@@ -879,6 +931,36 @@ local function getBulletOrigin(char, tool)
     return hrp and hrp.Position or Vector3.new(0, 0, 0)
 end
 
+local function buildAimRays(origin, targetPart, isShotgun)
+    local hitPos = targetPart.Position
+    local delta = hitPos - origin
+    local dist = delta.Magnitude
+    local dir = dist > 1e-4 and delta.Unit or Vector3.new(0, 0, -1)
+    local count = isShotgun and 5 or 1
+    local rays = {}
+    local now = tick()
+
+    for i = 1, count do
+        local spread = isShotgun and Vector3.new(
+            math.sin(now * 37 + i) * 0.03,
+            math.cos(now * 29 + i) * 0.03,
+            0
+        ) or Vector3.zero
+        local aimDir = (dir + spread).Unit
+        table.insert(rays, {
+            Origin = origin,
+            Direction = aimDir,
+            Position = hitPos,
+            Instance = targetPart,
+            origin,
+            hitPos,
+            targetPart,
+        })
+    end
+
+    return rays
+end
+
 local function fireWeaponAtPart(char, targetPart, notifyOnMissing)
     if not char or not targetPart then return end
 
@@ -905,18 +987,9 @@ local function fireWeaponAtPart(char, targetPart, notifyOnMissing)
     end
 
     local origin = getBulletOrigin(char, chosenTool)
-    local hitPos = targetPart.Position
     local lname = chosenTool.Name:lower()
     local isShotgun = (lname:find("remington 870", 1, true) ~= nil) or (lname:find("remington", 1, true) ~= nil)
-    local rays = {}
-
-    if isShotgun then
-        for _ = 1, 5 do
-            table.insert(rays, { origin, hitPos, targetPart })
-        end
-    else
-        table.insert(rays, { origin, hitPos, targetPart })
-    end
+    local rays = buildAimRays(origin, targetPart, isShotgun)
 
     favenAI:Try("ShootEvent:" .. chosenTool.Name, function()
         shootRemote:FireServer(rays)
@@ -1000,18 +1073,9 @@ local function fireAllWeaponsAtPart(char, targetPart, notifyOnMissing)
         end
 
         local origin = getBulletOrigin(char, tool)
-        local hitPos = targetPart.Position
         local lname = tool.Name:lower()
         local isShotgun = (lname:find("remington 870", 1, true) ~= nil) or (lname:find("remington", 1, true) ~= nil)
-        local rays = {}
-
-        if isShotgun then
-            for _ = 1, 5 do
-                table.insert(rays, { origin, hitPos, targetPart })
-            end
-        else
-            table.insert(rays, { origin, hitPos, targetPart })
-        end
+        local rays = buildAimRays(origin, targetPart, isShotgun)
 
         local ok = favenAI:Try("ShootEvent:" .. tool.Name, function()
             shootRemote:FireServer(rays)
@@ -1148,6 +1212,9 @@ end
 
 trackConn(LocalPlayer.CharacterAdded:Connect(function(char)
     hookCharacterTools(char)
+    if state.antiTaseEnabled then
+        setAntiTaseEnabled(true)
+    end
 
     local hum = char:WaitForChild("Humanoid")
     trackConn(hum.HealthChanged:Connect(function()
@@ -1712,6 +1779,21 @@ local function refreshKeycardCache()
     state.lastKeycardCacheScan = tick()
 end
 
+local function getInstanceWorldPosition(obj)
+    if not obj then return nil end
+    if obj:IsA("BasePart") then
+        return obj.Position
+    elseif obj:IsA("Model") then
+        local p = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+        return p and p.Position or nil
+    elseif obj:IsA("Tool") then
+        local handle = obj:FindFirstChild("Handle", true) or obj:FindFirstChildWhichIsA("BasePart", true)
+        return handle and handle.Position or nil
+    end
+    local ancestorPart = obj:FindFirstAncestorWhichIsA("BasePart")
+    return ancestorPart and ancestorPart.Position or nil
+end
+
 combatAurasChan:Toggle("Keycard Aura", false, function(stateVal)
     state.keycardAuraEnabled = stateVal
     state.lastKeycardAuraTick = 0
@@ -1731,6 +1813,12 @@ combatAurasChan:Toggle("Keycard Aura", false, function(stateVal)
         state.keycardDescConn = nil
     end
 end, "pl.keycard_aura")
+
+combatAurasChan:Seperator()
+
+combatAurasChan:Toggle("Anti Tase", false, function(stateVal)
+    setAntiTaseEnabled(stateVal)
+end, "pl.anti_tase")
 
 local function hasCombatGunAvailable()
     local char = LocalPlayer.Character
@@ -2061,12 +2149,14 @@ local function resetTargetState(char)
     state.isExecutingTargetAction = false
 end
 
-local function getOrbitCFrame(targetHrp, now, radius, speed, yOffset)
-    state.orbitAngle = (state.orbitAngle + (speed * 0.016)) % (math.pi * 2)
-    local angle = state.orbitAngle + (math.sin(now * 0.5) * 0.15)
-    local offset = Vector3.new(math.cos(angle) * radius, yOffset or 0, math.sin(angle) * radius)
+local function getGodlikeJitterCFrame(targetHrp, now, minRadius, maxRadius, yMin, yMax)
+    state.jitterSeed = (state.jitterSeed + 1) % 100000
+    local theta = (now * 73.7 + state.jitterSeed * 2.39996) % (math.pi * 2)
+    local radius = minRadius + (math.abs(math.sin(now * 41.3 + state.jitterSeed)) * (maxRadius - minRadius))
+    local yOffset = yMin + (math.abs(math.cos(now * 53.1 + state.jitterSeed)) * (yMax - yMin))
+    local offset = Vector3.new(math.cos(theta) * radius, yOffset, math.sin(theta) * radius)
     local pos = targetHrp.Position + offset
-    return CFrame.new(pos, targetHrp.Position)
+    return CFrame.lookAt(pos, targetHrp.Position)
 end
 
 trackConn(RunService.Heartbeat:Connect(function()
@@ -2101,24 +2191,28 @@ trackConn(RunService.Heartbeat:Connect(function()
         end
     end
 
-    if state.keycardAuraEnabled and now - state.lastKeycardAuraTick >= 0.6 then
+    if state.keycardAuraEnabled and hrp and now - state.lastKeycardAuraTick >= 0.6 then
         state.lastKeycardAuraTick = now
         if #state.cachedKeycards == 0 and now - state.lastKeycardCacheScan >= 5 then
             refreshKeycardCache()
         end
         local remote = GiverPressed or (ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("GiverPressed"))
+        local keycardProximityRange = 24
         for i = #state.cachedKeycards, 1, -1 do
             local obj = state.cachedKeycards[i]
-            if not obj then
+            if not obj or (obj.Parent == nil and type(getnilinstances) ~= "function") then
                 table.remove(state.cachedKeycards, i)
             else
-                if remote and remote:IsA("RemoteEvent") then
-                    pcall(function()
-                        remote:FireServer(obj)
-                    end)
-                end
-                if obj:IsDescendantOf(workspace) then
-                    triggerInteract(obj)
+                local kPos = getInstanceWorldPosition(obj)
+                if kPos and (kPos - hrp.Position).Magnitude <= keycardProximityRange then
+                    if remote and remote:IsA("RemoteEvent") then
+                        pcall(function()
+                            remote:FireServer(obj)
+                        end)
+                    end
+                    if obj:IsDescendantOf(workspace) then
+                        triggerInteract(obj)
+                    end
                 end
             end
         end
@@ -2262,7 +2356,7 @@ trackConn(RunService.Heartbeat:Connect(function()
                 part.CanCollide = false
             end
         end
-        hrp.CFrame = getOrbitCFrame(targetHrp, now, 4.5, 6.5, 0)
+        hrp.CFrame = getGodlikeJitterCFrame(targetHrp, now, 2.5, 6.5, -1.5, 2.5)
         hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 
@@ -2282,7 +2376,7 @@ trackConn(RunService.Heartbeat:Connect(function()
                 part.CanCollide = false
             end
         end
-        hrp.CFrame = getOrbitCFrame(targetHrp, now, 14, 4.2, 2.5)
+        hrp.CFrame = getGodlikeJitterCFrame(targetHrp, now, 8.5, 16.5, 1.0, 5.5)
         hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 
@@ -2606,24 +2700,58 @@ do
         return nil
     end
 
-    local function getClosestCarSpawner(fromPos)
+    local function getKnownCarSpawners()
         local buttonsFolder = workspace:FindFirstChild("Prison_ITEMS") and workspace.Prison_ITEMS:FindFirstChild("buttons")
-        if not buttonsFolder then return nil, nil end
+        if not buttonsFolder then return {} end
 
+        local children = buttonsFolder:GetChildren()
+        local candidates = {}
+
+        local function addSlot(idx)
+            local entry = children[idx]
+            if entry then
+                local spawner = entry:FindFirstChild("Car Spawner") or (entry.Name == "Car Spawner" and entry or nil)
+                if spawner then
+                    table.insert(candidates, spawner)
+                end
+            end
+        end
+
+        addSlot(4)
+        addSlot(5)
+        addSlot(8)
+        addSlot(7)
+
+        local namedEntry = buttonsFolder:FindFirstChild("Car Spawner")
+        if namedEntry then
+            local nested = namedEntry:FindFirstChild("Car Spawner")
+            if nested then
+                table.insert(candidates, nested)
+            end
+        end
+
+        for _, desc in ipairs(buttonsFolder:GetDescendants()) do
+            if desc.Name == "Car Spawner" and not table.find(candidates, desc) then
+                table.insert(candidates, desc)
+            end
+        end
+
+        return candidates
+    end
+
+    local function getClosestCarSpawner(fromPos)
         local bestItem = nil
         local bestPos = nil
         local bestDist = math.huge
 
-        for _, child in ipairs(buttonsFolder:GetDescendants()) do
-            if child.Name == "Car Spawner" then
-                local pos = getPartOrModelPosition(child)
-                if pos then
-                    local dist = (pos - fromPos).Magnitude
-                    if dist < bestDist then
-                        bestDist = dist
-                        bestItem = child
-                        bestPos = pos
-                    end
+        for _, spawner in ipairs(getKnownCarSpawners()) do
+            local pos = getPartOrModelPosition(spawner)
+            if pos then
+                local dist = (pos - fromPos).Magnitude
+                if dist < bestDist then
+                    bestDist = dist
+                    bestItem = spawner
+                    bestPos = pos
                 end
             end
         end
