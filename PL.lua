@@ -1,7 +1,3 @@
--- Prison Life
--- Made by hellamane 3/16/26 7:52 PM
--- Credits | FavenLib / dawid for UI | Inf Yield for vehicle stuff, Anti Lag, Loopfb | faven.lua hub
-
 if type(_G.FavenPLCleanup) == "function" then
     pcall(_G.FavenPLCleanup)
 end
