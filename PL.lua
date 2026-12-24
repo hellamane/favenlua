@@ -202,15 +202,6 @@ local function cancelActiveTween(key)
     end
 end
 
-local function playCleanTween(key, instance, tweenInfo, goal)
-    if not instance or not instance.Parent then return nil end
-    cancelActiveTween(key)
-    local tween = TweenService:Create(instance, tweenInfo, goal)
-    state[key] = tween
-    tween:Play()
-    return tween
-end
-
 local function restoreCleanCharacterState(restoreCF)
     cancelActiveTween("activeJitterTween")
     cancelActiveTween("activeMoveTween")
@@ -251,6 +242,24 @@ local function restoreCleanCharacterState(restoreCF)
             end
             savedCanCollide[part] = nil
         end
+    end
+end
+
+local function moveCharacterDirect(hrp, hum, targetCF)
+    cancelActiveTween("activeJitterTween")
+    cancelActiveTween("activeMoveTween")
+    state.activeMotionLockOwner = nil
+    if hum then
+        hum.Sit = false
+        hum.PlatformStand = false
+        hum:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, true)
+        hum.AutoRotate = true
+    end
+    if hrp then
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        hrp.CFrame = targetCF
     end
 end
 
@@ -598,7 +607,7 @@ end
 
 favenAI:Log("OK", "faven.lua initialized.", false)
 
--- Anti-Tase (only active when toggled on)
+-- Anti-Tase (only active when toggled on; no idle speed/jump changes)
 local tasedConnections = {}
 local antiTaseHooked = false
 
@@ -1536,11 +1545,7 @@ local function grabSelectedSnack(snackName, eatAfterGrab)
 
     favenAI:Try("GrabSnack:" .. targetSnack, function()
         if frontPos and machinePos then
-            hum.Sit = false; hum.PlatformStand = true; hum.AutoRotate = false
-            local t = playCleanTween("activeMoveTween", hrp, TweenInfo.new(0.06, Enum.EasingStyle.Quad, Enum.EasingStyle.Out), {
-                CFrame = CFrame.lookAt(frontPos, machinePos)
-            })
-            if t then t.Completed:Wait() end
+            moveCharacterDirect(hrp, hum, CFrame.lookAt(frontPos, machinePos))
             task.wait(0.12)
         end
         local remotes = ReplicatedStorage:FindFirstChild("Remotes")
@@ -1580,24 +1585,18 @@ local function grabSingleGunAtPosition(targetPos, ignoreCooldown)
     if not ignoreCooldown and state.weaponCoolingDown then return false end
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hrp then return false end
 
     if not ignoreCooldown then state.weaponCoolingDown = true end
     local originalCF = hrp.CFrame
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    state.activeMotionLockOwner = "grab_gun"
-    if hum then hum.Sit = false; hum.PlatformStand = true; hum.AutoRotate = false end
 
-    favenAI:Try("GrabGunTween", function()
-        local tweenInfo = TweenInfo.new(0.06, Enum.EasingStyle.Quad, Enum.EasingStyle.Out)
-        local t1 = playCleanTween("activeMoveTween", hrp, tweenInfo, { CFrame = CFrame.new(targetPos + Vector3.new(0, 1.5, 0)) })
-        if t1 then t1.Completed:Wait() end
+    favenAI:Try("GrabGunDirect", function()
+        moveCharacterDirect(hrp, hum, CFrame.new(targetPos + Vector3.new(0, 1.5, 0)))
         task.wait(0.25)
-        local t2 = playCleanTween("activeMoveTween", hrp, tweenInfo, { CFrame = originalCF + Vector3.new(0, 1.5, 0) })
-        if t2 then t2.Completed:Wait() end
+        moveCharacterDirect(hrp, hum, originalCF + Vector3.new(0, 1.5, 0))
     end, false, "grab_gun_err")
 
-    restoreCleanCharacterState(originalCF + Vector3.new(0, 1.5, 0))
     state.notifiedNoCombatGun = false
     if not ignoreCooldown then
         task.delay(3.2, function() state.weaponCoolingDown = false end)
@@ -1605,11 +1604,12 @@ local function grabSingleGunAtPosition(targetPos, ignoreCooldown)
     return true
 end
 
--- Stay behind target rather than pulling to ground or 360-orbiting
+-- Direct behind-target combat anchor (no 360-orbit or ground-pull tween fight)
 local function anchorBehindTarget(hrp, targetHrp, now, distance, heightOffset)
     if not hrp or not targetHrp then return end
-    if now - state.lastJitterTick < 0.05 then return end
+    if now - state.lastJitterTick < 0.04 then return end
     state.lastJitterTick = now
+    cancelActiveTween("activeJitterTween")
 
     local lookFlat = Vector3.new(targetHrp.CFrame.LookVector.X, 0, targetHrp.CFrame.LookVector.Z)
     if lookFlat.Magnitude < 0.05 then
@@ -1621,18 +1621,26 @@ local function anchorBehindTarget(hrp, targetHrp, now, distance, heightOffset)
     local behindPos = targetHrp.Position - (lookFlat * (distance or 4.5)) + Vector3.new(0, heightOffset or 0.9, 0)
     hrp.AssemblyLinearVelocity = Vector3.zero
     hrp.AssemblyAngularVelocity = Vector3.zero
-    playCleanTween("activeJitterTween", hrp, TweenInfo.new(0.05, Enum.EasingStyle.Quad, Enum.EasingStyle.Out), {
-        CFrame = CFrame.lookAt(behindPos, targetHrp.Position)
-    })
+    hrp.CFrame = CFrame.lookAt(behindPos, targetHrp.Position)
 end
 
 trackConn(RunService.Heartbeat:Connect(function()
     local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char then return end
+    setEquippedToolNoCollide(char)
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
     local now = tick()
 
-    if state.autoReloadKeyEnabled and char and hum and hum.Health > 0 and now - state.lastAutoReloadPress >= 0.4 then
+    if hum and hum.Health <= 0 and state.autoRespawnEnabled then
+        if now - lastAutoRespawnTick >= 2.0 then
+            lastAutoRespawnTick = now
+            favenAI:Try("AutoRespawn", function() LocalPlayer:LoadCharacter() end, false, "respawn_err")
+        end
+        return
+    end
+
+    if state.autoReloadKeyEnabled and hum and hum.Health > 0 and now - state.lastAutoReloadPress >= 0.4 then
         for _, item in ipairs(char:GetChildren()) do
             if isFirearmTool(item) and isToolOutOfAmmo(item) then
                 state.lastAutoReloadPress = now; pressReloadKeyR(); break
@@ -1640,7 +1648,7 @@ trackConn(RunService.Heartbeat:Connect(function()
         end
     end
 
-    if state.autoEatEnabled and not state.isGrabbingFood and not state.isExecutingTargetAction and char and hum and hum.Health > 0 then
+    if state.autoEatEnabled and not state.isGrabbingFood and not state.isExecutingTargetAction and hum and hum.Health > 0 then
         if hum.Health <= state.autoEatHealthThreshold and now - state.lastAutoEatTick >= 1.2 then
             state.lastAutoEatTick = now
             local ownedSnack = findOwnedSnackTool(char, state.selectedFoodItem)
@@ -1668,7 +1676,7 @@ trackConn(RunService.Heartbeat:Connect(function()
         end
     end
 
-    if char and hrp and hum and hum.Health > 0 then
+    if hrp and hum and hum.Health > 0 then
         if state.fistAuraEnabled and now - state.lastFistAuraFire >= 0.08 then
             local remote = MeleeEvent or ReplicatedStorage:FindFirstChild("meleeEvent")
             if remote and remote:IsA("RemoteEvent") then
@@ -1744,7 +1752,7 @@ trackConn(RunService.Heartbeat:Connect(function()
         return
     end
 
-    if not char or not hrp or not hum or hum.Health <= 0 then return end
+    if not hrp or not hum or hum.Health <= 0 then return end
 
     if state.forcefieldCheckEnabled and targetChar:FindFirstChildOfClass("ForceField") then
         resetTargetState(char)
@@ -2091,7 +2099,6 @@ do
             if not char or not hrp or not hum then return end
 
             local savedCF = hrp.CFrame
-            state.activeMotionLockOwner = "grab_vehicle"
             local carModel, seat = acquireVehicleBySpawnerFlow(savedCF.Position)
             if not seat or not isDriverSeatAvailable(seat) then
                 restoreCleanCharacterState(nil)
@@ -2103,7 +2110,7 @@ do
             pivotVehicleAssembly(carModel, seat, dropCF)
             hum.Sit = false
             task.wait(0.05)
-            restoreCleanCharacterState(savedCF + Vector3.new(0, 2.0, 0))
+            moveCharacterDirect(hrp, hum, savedCF + Vector3.new(0, 2.0, 0))
             favenAI:Log("INFO", "Vehicle brought to your position.", true, "grab_veh_ok")
         end)
     end)
@@ -2230,17 +2237,17 @@ do
 
         local speed = math.clamp(dist * 24, 190, 320)
         strikePart.AssemblyLinearVelocity = dir * speed
-        strikePart.AssemblyAngularVelocity = Vector3.zero
 
         if dist <= 8.5 then
             flingLaunching = true
             local returnCF = savedFlingCFrame
             task.spawn(function()
+                strikePart.AssemblyLinearVelocity = (dir * 440) + Vector3.new(0, 12, 0)
+                task.wait(0.18)
                 if curHum then curHum.Sit = false end
                 task.wait(0.05)
-                strikePart.AssemblyLinearVelocity = dir * 420
-                stopFlingLoop(true)
-                if returnCF then restoreCleanCharacterState(returnCF + Vector3.new(0, 2, 0)) end
+                stopFlingLoop(false)
+                if returnCF then moveCharacterDirect(LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart"), curHum, returnCF + Vector3.new(0, 2, 0)) end
             end)
         end
     end
@@ -2338,7 +2345,6 @@ do
 
             if state.disableVehicleFloatCallback then state.disableVehicleFloatCallback() end
             local savedCF = hrp.CFrame
-            state.activeMotionLockOwner = "throw_vehicle"
 
             local carModel, seat = acquireVehicleBySpawnerFlow(savedCF.Position)
             if not seat or not isDriverSeatAvailable(seat) then
@@ -2359,10 +2365,10 @@ do
                 strikePart.AssemblyAngularVelocity = Vector3.zero
             end
 
-            task.wait(0.08)
+            task.wait(0.14)
             hum.Sit = false
             task.wait(0.05)
-            restoreCleanCharacterState(savedCF + Vector3.new(0, 2.0, 0))
+            moveCharacterDirect(hrp, hum, savedCF + Vector3.new(0, 2.0, 0))
         end)
     end)
 
@@ -2415,21 +2421,10 @@ do
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if not hrp then return end
 
-        state.activeMotionLockOwner = "teleport"
-        if hum then hum.Sit = false; hum.PlatformStand = true; hum.AutoRotate = false end
-
-        if globalTeleportMethod == "CFrame" then
-            hrp.CFrame = cf + Vector3.new(0, 3, 0)
-        else
-            favenAI:Try("TeleportTween", function()
-                local t = playCleanTween("activeMoveTween", hrp, TweenInfo.new(0.06, Enum.EasingStyle.Quad, Enum.EasingStyle.Out), { CFrame = cf + Vector3.new(0, 3, 0) })
-                if t then t.Completed:Wait() end
-            end, false, "tp_tween_err")
-        end
-
-        restoreCleanCharacterState(nil)
+        if state.disableVehicleFloatCallback then state.disableVehicleFloatCallback() end
+        moveCharacterDirect(hrp, hum, cf + Vector3.new(0, 3, 0))
         isCoolingDown = true
-        task.delay(3, function() isCoolingDown = false end)
+        task.delay(1.5, function() isCoolingDown = false end)
     end
 
     local tpDropdown = tpChannel:Dropdown("Select Location", teleportOptions, function(choice) selectedTeleportLocation = choice end, "pl.tp_location")
