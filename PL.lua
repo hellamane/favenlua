@@ -133,6 +133,19 @@ local function sendBadgeNotification(title, text)
     end)
 end
 
+local function clearTextboxControl(ctrl)
+    if not ctrl then return end
+    pcall(function()
+        if type(ctrl.Set) == "function" then
+            ctrl:Set("")
+        elseif type(ctrl.SetText) == "function" then
+            ctrl:SetText("")
+        elseif type(ctrl) == "table" and ctrl.TextBox and typeof(ctrl.TextBox) == "Instance" then
+            ctrl.TextBox.Text = ""
+        end
+    end)
+end
+
 local function findPlayerByNameOrDisplay(query)
     if type(query) ~= "string" then return nil end
     local trimmed = query:match("^%s*(.-)%s*$")
@@ -165,6 +178,9 @@ local state = {
     noSpreadEnabled = false,
     forcefieldCheckEnabled = true,
     antiTaseEnabled = false,
+    antiEscapismEnabled = false,
+    antiEscapismNotified = false,
+    escapismPhase = 0,
     noclipEnabled = false,
     notifiedNoCombatGun = false,
     isApplyingWeaponMods = false,
@@ -189,6 +205,8 @@ local state = {
 
 local savedCanCollide = {}
 local noclipSteppedConn = nil
+local targetPlayerTextbox = nil
+local flingTargetTextbox = nil
 
 local function cancelActiveTween(key)
     local t = state[key]
@@ -1296,23 +1314,25 @@ state.autoGrabWeaponsEnabled = false
 state.autoGrabRunning = false
 
 local lastAutoRespawnTick = 0
-trackConn(RunService.Heartbeat:Connect(function()
-    local char = LocalPlayer.Character
-    if not char then return end
-    setEquippedToolNoCollide(char)
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
 
-    if hum.Health <= 0 and state.autoRespawnEnabled then
-        local now = tick()
-        if now - lastAutoRespawnTick >= 2.0 then
-            lastAutoRespawnTick = now
-            favenAI:Try("AutoRespawn", function() LocalPlayer:LoadCharacter() end, false, "respawn_err")
-        end
+local function clearSelectedTarget(plrToMatch)
+    if not plrToMatch or state.selectedTargetPlayer == plrToMatch then
+        state.selectedTargetPlayer = nil
+        state.isExecutingTargetAction = false
+        state.originalPositionBeforeTarget = nil
+        state.isArrestingTarget = false
+        clearTextboxControl(targetPlayerTextbox)
     end
+end
+
+trackConn(Players.PlayerRemoving:Connect(function(plr)
+    clearSelectedTarget(plr)
 end))
 
 onCleanup(function()
+    clearSelectedTarget(nil)
+    state.antiEscapismEnabled = false
+    state.antiEscapismNotified = false
     state.autoGrabWeaponsEnabled = false
     cancelActiveTween("activeJitterTween")
     cancelActiveTween("activeMoveTween")
@@ -1328,15 +1348,15 @@ local function resetTargetState(char)
     restoreCleanCharacterState(returnCF)
 end
 
-targetPlayerChan:Textbox("Target Player", "Enter PlayerName", true, function(text)
+targetPlayerTextbox = targetPlayerChan:Textbox("Target Player", "Enter PlayerName", true, function(text)
     local matched = findPlayerByNameOrDisplay(text)
     state.selectedTargetPlayer = matched
     if matched then
         sendBadgeNotification("faven.lua", string.format("Target set: %s (@%s)", matched.DisplayName, matched.Name))
-    else
+    elseif text ~= "" then
         sendBadgeNotification("faven.lua", "Player not found: " .. tostring(text))
     end
-end, "pl.target_player")
+end)
 targetPlayerChan:Seperator()
 
 targetPlayerChan:Toggle("Enable Target Features", false, function(stateVal)
@@ -1361,6 +1381,21 @@ targetPlayerChan:Toggle("Auto Kill", false, function(stateVal)
         resetTargetState(LocalPlayer.Character)
     end
 end, "pl.auto_kill")
+targetPlayerChan:Seperator()
+
+targetPlayerChan:Toggle("Anti-Escapism", false, function(stateVal)
+    state.antiEscapismEnabled = stateVal
+    if stateVal then
+        if not state.antiEscapismNotified then
+            state.antiEscapismNotified = true
+            sendBadgeNotification("faven.lua", "Anti-Escapism active for Auto Fist & Auto Kill.")
+        end
+    else
+        state.antiEscapismNotified = false
+        state.escapismPhase = 0
+        cancelActiveTween("activeJitterTween")
+    end
+end, "pl.anti_escapism")
 targetPlayerChan:Seperator()
 
 local autoArrestToggle
@@ -1604,11 +1639,9 @@ local function grabSingleGunAtPosition(targetPos, ignoreCooldown)
     return true
 end
 
--- Direct behind-target combat anchor (no 360-orbit or ground-pull tween fight)
-local function anchorBehindTarget(hrp, targetHrp, now, distance, heightOffset)
+-- Behind-target anchor with optional high-frequency Anti-Escapism weave
+local function anchorBehindTarget(hrp, targetHrp, now, distance, heightOffset, allowEscapism)
     if not hrp or not targetHrp then return end
-    if now - state.lastJitterTick < 0.04 then return end
-    state.lastJitterTick = now
     cancelActiveTween("activeJitterTween")
 
     local lookFlat = Vector3.new(targetHrp.CFrame.LookVector.X, 0, targetHrp.CFrame.LookVector.Z)
@@ -1618,10 +1651,29 @@ local function anchorBehindTarget(hrp, targetHrp, now, distance, heightOffset)
         lookFlat = lookFlat.Unit
     end
 
-    local behindPos = targetHrp.Position - (lookFlat * (distance or 4.5)) + Vector3.new(0, heightOffset or 0.9, 0)
+    local rightFlat = Vector3.new(-lookFlat.Z, 0, lookFlat.X)
+    local baseDist = distance or 4.5
+    local baseY = heightOffset or 0.9
+    local lateral = 0
+
+    if allowEscapism and state.antiEscapismEnabled then
+        state.escapismPhase += 1.35
+        lateral = math.sin(state.escapismPhase) * 2.4
+        baseDist = math.max(2.8, baseDist - 1.2)
+        baseY = baseY + (math.cos(state.escapismPhase * 1.7) * 1.1)
+    elseif now - state.lastJitterTick < 0.04 then
+        return
+    end
+
+    state.lastJitterTick = now
+    local anchorPos = targetHrp.Position
+        - (lookFlat * baseDist)
+        + (rightFlat * lateral)
+        + Vector3.new(0, baseY, 0)
+
     hrp.AssemblyLinearVelocity = Vector3.zero
     hrp.AssemblyAngularVelocity = Vector3.zero
-    hrp.CFrame = CFrame.lookAt(behindPos, targetHrp.Position)
+    hrp.CFrame = CFrame.lookAt(anchorPos, targetHrp.Position)
 end
 
 trackConn(RunService.Heartbeat:Connect(function()
@@ -1638,6 +1690,16 @@ trackConn(RunService.Heartbeat:Connect(function()
             favenAI:Try("AutoRespawn", function() LocalPlayer:LoadCharacter() end, false, "respawn_err")
         end
         return
+    end
+
+    -- Looped WalkSpeed & JumpPower (only when idle / not locked by combat or motion)
+    if hum and hum.Health > 0 and not state.isExecutingTargetAction and not state.isGrabbingFood and state.activeMotionLockOwner == nil then
+        if state.currentWS and hum.WalkSpeed ~= state.currentWS then
+            hum.WalkSpeed = state.currentWS
+        end
+        if state.currentJP and hum.JumpPower ~= state.currentJP then
+            hum.JumpPower = state.currentJP
+        end
     end
 
     if state.autoReloadKeyEnabled and hum and hum.Health > 0 and now - state.lastAutoReloadPress >= 0.4 then
@@ -1796,7 +1858,7 @@ trackConn(RunService.Heartbeat:Connect(function()
 
     if state.autoFistEnabled then
         state.wasUnderFistAura = true
-        anchorBehindTarget(hrp, targetHrp, now, 4.2, 0.8)
+        anchorBehindTarget(hrp, targetHrp, now, 4.2, 0.8, true)
         if now - state.lastMeleeFire >= 0.08 then
             state.lastMeleeFire = now
             favenAI:Try("AutoFist:" .. targetPlr.Name, function()
@@ -1806,7 +1868,7 @@ trackConn(RunService.Heartbeat:Connect(function()
             end, false, "autofist_err")
         end
     elseif state.autoKillEnabled then
-        anchorBehindTarget(hrp, targetHrp, now, 7.5, 2.0)
+        anchorBehindTarget(hrp, targetHrp, now, 7.5, 2.0, true)
         if now - state.lastAutoKillFire >= getTargetDelay() then
             state.lastAutoKillFire = now
             fireWeaponAtPart(char, targetTorso, true)
@@ -1840,7 +1902,7 @@ trackConn(RunService.Heartbeat:Connect(function()
     end
 end))
 
--- Vehicle helpers (strictly unoccupied driver seats)
+-- Vehicle helpers (strictly unoccupied driver seats + verification)
 local function getVehicleModelFromSeat(seat)
     if not seat then return nil end
     local carContainer = workspace:FindFirstChild("CarContainer")
@@ -1853,7 +1915,7 @@ end
 
 local function isDriverSeatAvailable(seat)
     if not seat or not seat:IsA("VehicleSeat") or not seat.Parent then return false end
-    if seat.Occupant ~= nil then return false end
+    if seat.Occupant ~= nil and seat.Occupant.Parent ~= LocalPlayer.Character then return false end
     local carModel = getVehicleModelFromSeat(seat)
     if carModel then
         for _, desc in ipairs(carModel:GetDescendants()) do
@@ -1882,6 +1944,72 @@ local function findAvailableVehicleSeat(nearPos, maxDist)
     scan(carContainer)
     if not bestSeat then scan(workspace) end
     return bestSeat
+end
+
+local function getAssemblyPosition(carModel, seat)
+    local root = (carModel and carModel.PrimaryPart) or (seat and seat.AssemblyRootPart) or seat
+    if root and root:IsA("BasePart") then
+        return root.Position, root
+    end
+    if carModel and carModel:IsA("Model") then
+        local cf = carModel:GetPivot()
+        return cf.Position, nil
+    end
+    return nil, nil
+end
+
+local function verifyVehicleAction(tag, opts)
+    opts = opts or {}
+    local carModel = opts.carModel
+    local seat = opts.seat
+    local hum = opts.hum
+    local targetRoot = opts.targetRoot
+    local beforeCarPos = opts.beforeCarPos
+    local beforeTargetPos = opts.beforeTargetPos
+    local minCarMove = opts.minCarMove or 3.0
+    local minTargetMove = opts.minTargetMove or 6.0
+
+    local seatedOk = (hum and seat and (hum.SeatPart == seat or seat.Occupant == hum)) == true
+    local occupiedByOther = seat and (not isDriverSeatAvailable(seat)) or false
+    local afterCarPos, rootPart = getAssemblyPosition(carModel, seat)
+    local carDelta = (beforeCarPos and afterCarPos) and (afterCarPos - beforeCarPos).Magnitude or 0
+    local carSpeed = (rootPart and rootPart.AssemblyLinearVelocity.Magnitude) or 0
+
+    local targetDelta = 0
+    local targetSpeed = 0
+    if targetRoot and targetRoot.Parent then
+        if beforeTargetPos then
+            targetDelta = (targetRoot.Position - beforeTargetPos).Magnitude
+        end
+        targetSpeed = targetRoot.AssemblyLinearVelocity.Magnitude
+    end
+
+    local movedCar = carDelta >= minCarMove or carSpeed >= 40
+    local hitTarget = (not targetRoot) or (targetDelta >= minTargetMove or targetSpeed >= 35)
+
+    if occupiedByOther then
+        favenAI:Log("WARN", string.format("[%s] Aborted: seat became occupied by another player.", tag), true, tag .. "_occ")
+        return false
+    end
+    if opts.requireSeated and not seatedOk then
+        favenAI:Log("WARN", string.format("[%s] Failed: character did not stay seated in driver seat.", tag), true, tag .. "_seat")
+        return false
+    end
+    if not movedCar then
+        favenAI:Log("WARN", string.format("[%s] Unconfirmed: car barely moved (%.1f studs).", tag, carDelta), true, tag .. "_move")
+        return false
+    end
+    if targetRoot and not hitTarget then
+        favenAI:Log("WARN", string.format("[%s] Car moved (%.1f studs), but target barely shifted (%.1f studs, vel %.0f).", tag, carDelta, targetDelta, targetSpeed), true, tag .. "_miss")
+        return false
+    end
+
+    if targetRoot then
+        favenAI:Log("OK", string.format("[%s] Verified: car %.1f studs, target shifted %.1f studs (vel %.0f).", tag, carDelta, targetDelta, targetSpeed), true, tag .. "_ok")
+    else
+        favenAI:Log("OK", string.format("[%s] Verified: seated=%s, car moved %.1f studs.", tag, tostring(seatedOk), carDelta), true, tag .. "_ok")
+    end
+    return true
 end
 
 local function pivotVehicleAssembly(carModel, seat, targetCF)
@@ -1918,8 +2046,11 @@ local function acquireVehicleBySpawnerFlow(originPos)
         end
     end
 
-    local seat = findAvailableVehicleSeat(originPos, 70)
-    return seat and getVehicleModelFromSeat(seat) or nil, seat
+    local seat = findAvailableVehicleSeat(originPos, 45)
+    if seat and isDriverSeatAvailable(seat) then
+        return getVehicleModelFromSeat(seat), seat
+    end
+    return nil, nil
 end
 
 do
@@ -2098,7 +2229,10 @@ do
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             if not char or not hrp or not hum then return end
 
+            if state.disableVehicleFloatCallback then state.disableVehicleFloatCallback() end
             local savedCF = hrp.CFrame
+            state.activeMotionLockOwner = "grab_vehicle"
+
             local carModel, seat = acquireVehicleBySpawnerFlow(savedCF.Position)
             if not seat or not isDriverSeatAvailable(seat) then
                 restoreCleanCharacterState(nil)
@@ -2106,12 +2240,28 @@ do
                 return
             end
 
-            local dropCF = CFrame.new(savedCF.Position + (savedCF.LookVector * 8) + Vector3.new(0, 3.0, 0), savedCF.Position + Vector3.new(0, 3.0, 0))
-            pivotVehicleAssembly(carModel, seat, dropCF)
+            local beforeCarPos = select(1, getAssemblyPosition(carModel, seat))
+            local dropPos = savedCF.Position + (savedCF.LookVector * 9) + Vector3.new(0, 2.5, 0)
+            local dropCF = CFrame.lookAt(dropPos, savedCF.Position + Vector3.new(0, 2.5, 0))
+            local rootPart = pivotVehicleAssembly(carModel, seat, dropCF)
+            if rootPart and rootPart:IsA("BasePart") then
+                rootPart.AssemblyLinearVelocity = Vector3.zero
+                rootPart.AssemblyAngularVelocity = Vector3.zero
+            end
+
+            task.wait(0.18)
+            verifyVehicleAction("GrabVehicle", {
+                carModel = carModel,
+                seat = seat,
+                hum = hum,
+                beforeCarPos = beforeCarPos,
+                requireSeated = true,
+                minCarMove = 2.5,
+            })
+
             hum.Sit = false
-            task.wait(0.05)
+            task.wait(0.08)
             moveCharacterDirect(hrp, hum, savedCF + Vector3.new(0, 2.0, 0))
-            favenAI:Log("INFO", "Vehicle brought to your position.", true, "grab_veh_ok")
         end)
     end)
 end
@@ -2203,10 +2353,10 @@ do
     local function getSeatedVehicleModelAndRoot(char)
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         local seat = hum and hum.SeatPart
-        if not seat or not seat:IsA("VehicleSeat") then return nil, nil end
+        if not seat or not seat:IsA("VehicleSeat") then return nil, nil, nil end
         local car = getVehicleModelFromSeat(seat)
         local root = (car and car.PrimaryPart) or seat.AssemblyRootPart or seat
-        return car, root
+        return car, root, seat
     end
 
     local function stopFlingLoop(restorePos)
@@ -2220,9 +2370,13 @@ do
         restoreCleanCharacterState(returnCF)
     end
 
-    onCleanup(function() stopFlingLoop(false) end)
+    onCleanup(function()
+        flingTargetPlayer = nil
+        clearTextboxControl(flingTargetTextbox)
+        stopFlingLoop(false)
+    end)
 
-    local function applySpeedingTrainRam(carModel, strikePart, curHum, targetRoot)
+    local function applySpeedingTrainRam(carModel, strikePart, seat, curHum, targetRoot)
         if not strikePart or not targetRoot or flingLaunching then return end
         local predicted = targetRoot.Position + (targetRoot.AssemblyLinearVelocity * flingPredictionScale)
         local delta = Vector3.new(predicted.X - strikePart.Position.X, 0, predicted.Z - strikePart.Position.Z)
@@ -2230,24 +2384,45 @@ do
         local dir = dist > 0.2 and delta.Unit or Vector3.new(0, 0, -1)
 
         local stagingCF = CFrame.lookAt(
-            Vector3.new(strikePart.Position.X, targetRoot.Position.Y + 0.5, strikePart.Position.Z),
-            Vector3.new(predicted.X, targetRoot.Position.Y + 0.5, predicted.Z)
+            Vector3.new(strikePart.Position.X, targetRoot.Position.Y + 0.6, strikePart.Position.Z),
+            Vector3.new(predicted.X, targetRoot.Position.Y + 0.6, predicted.Z)
         )
         pivotVehicleAssembly(carModel, strikePart, stagingCF)
 
-        local speed = math.clamp(dist * 24, 190, 320)
+        local speed = math.clamp(dist * 28, 220, 360)
         strikePart.AssemblyLinearVelocity = dir * speed
 
-        if dist <= 8.5 then
+        if dist <= 11 then
             flingLaunching = true
             local returnCF = savedFlingCFrame
+            local beforeCarPos = select(1, getAssemblyPosition(carModel, seat))
+            local beforeTargetPos = targetRoot.Position
             task.spawn(function()
-                strikePart.AssemblyLinearVelocity = (dir * 440) + Vector3.new(0, 12, 0)
-                task.wait(0.18)
+                local t0 = os.clock()
+                while os.clock() - t0 < 0.28 and strikePart and strikePart.Parent do
+                    strikePart.AssemblyLinearVelocity = (dir * 480) + Vector3.new(0, 14, 0)
+                    task.wait(0.03)
+                end
+
+                verifyVehicleAction("HuntFling", {
+                    carModel = carModel,
+                    seat = seat,
+                    hum = curHum,
+                    targetRoot = targetRoot,
+                    beforeCarPos = beforeCarPos,
+                    beforeTargetPos = beforeTargetPos,
+                    minCarMove = 6,
+                    minTargetMove = 7,
+                })
+
                 if curHum then curHum.Sit = false end
-                task.wait(0.05)
+                task.wait(0.06)
                 stopFlingLoop(false)
-                if returnCF then moveCharacterDirect(LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart"), curHum, returnCF + Vector3.new(0, 2, 0)) end
+                local curChar = LocalPlayer.Character
+                local curHrp = curChar and curChar:FindFirstChild("HumanoidRootPart")
+                if returnCF and curHrp then
+                    moveCharacterDirect(curHrp, curHum, returnCF + Vector3.new(0, 2.0, 0))
+                end
             end)
         end
     end
@@ -2304,18 +2479,22 @@ do
                 local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
                 if not tChar or not tRoot or (tHum and tHum.Health <= 0) then return end
 
-                local carModel, strikePart = getSeatedVehicleModelAndRoot(curChar)
+                local carModel, strikePart, seat = getSeatedVehicleModelAndRoot(curChar)
                 if not strikePart then return end
-                applySpeedingTrainRam(carModel, strikePart, curHum, tRoot)
+                applySpeedingTrainRam(carModel, strikePart, seat, curHum, tRoot)
             end)
         end)
     end
 
-    flingChan:Textbox("Fling Target", "Enter PlayerName", true, function(text)
+    flingTargetTextbox = flingChan:Textbox("Fling Target", "Enter PlayerName", true, function(text)
         local matched = findPlayerByNameOrDisplay(text)
         flingTargetPlayer = matched
-        sendBadgeNotification("faven.lua", matched and string.format("Fling target: %s (@%s)", matched.DisplayName, matched.Name) or ("Player not found: " .. tostring(text)))
-    end, "pl.fling_target")
+        if matched then
+            sendBadgeNotification("faven.lua", string.format("Fling target: %s (@%s)", matched.DisplayName, matched.Name))
+        elseif text ~= "" then
+            sendBadgeNotification("faven.lua", "Player not found: " .. tostring(text))
+        end
+    end)
     flingChan:Seperator()
 
     flingChan:Toggle("Hunt & Fling Target", false, function(stateVal)
@@ -2345,6 +2524,7 @@ do
 
             if state.disableVehicleFloatCallback then state.disableVehicleFloatCallback() end
             local savedCF = hrp.CFrame
+            state.activeMotionLockOwner = "throw_vehicle"
 
             local carModel, seat = acquireVehicleBySpawnerFlow(savedCF.Position)
             if not seat or not isDriverSeatAvailable(seat) then
@@ -2353,27 +2533,45 @@ do
                 return
             end
 
-            local predicted = tRoot.Position + (tRoot.AssemblyLinearVelocity * 0.16)
-            local dir = predicted - savedCF.Position
-            local flatDir = Vector3.new(dir.X, 0, dir.Z)
-            flatDir = flatDir.Magnitude > 0.1 and flatDir.Unit or Vector3.new(0, 0, -1)
+            local beforeCarPos = select(1, getAssemblyPosition(carModel, seat))
+            local beforeTargetPos = tRoot.Position
+            local predicted = tRoot.Position + (tRoot.AssemblyLinearVelocity * 0.14)
+            local flatDelta = Vector3.new(predicted.X - hrp.Position.X, 0, predicted.Z - hrp.Position.Z)
+            local flatDir = flatDelta.Magnitude > 0.2 and flatDelta.Unit or Vector3.new(0, 0, -1)
 
-            local launchOrigin = predicted - (flatDir * 14) + Vector3.new(0, 1.5, 0)
+            local launchOrigin = predicted - (flatDir * 16) + Vector3.new(0, 1.5, 0)
             local strikePart = pivotVehicleAssembly(carModel, seat, CFrame.lookAt(launchOrigin, predicted + Vector3.new(0, 1.0, 0)))
-            if strikePart and strikePart:IsA("BasePart") then
-                strikePart.AssemblyLinearVelocity = (flatDir * 460) + Vector3.new(0, 18, 0)
+
+            local t0 = os.clock()
+            while os.clock() - t0 < 0.26 and strikePart and strikePart:IsA("BasePart") do
+                strikePart.AssemblyLinearVelocity = (flatDir * 480) + Vector3.new(0, 16, 0)
                 strikePart.AssemblyAngularVelocity = Vector3.zero
+                task.wait(0.03)
             end
 
-            task.wait(0.14)
+            verifyVehicleAction("ThrowVehicle", {
+                carModel = carModel,
+                seat = seat,
+                hum = hum,
+                targetRoot = tRoot,
+                beforeCarPos = beforeCarPos,
+                beforeTargetPos = beforeTargetPos,
+                minCarMove = 8,
+                minTargetMove = 7,
+            })
+
             hum.Sit = false
-            task.wait(0.05)
+            task.wait(0.06)
             moveCharacterDirect(hrp, hum, savedCF + Vector3.new(0, 2.0, 0))
         end)
     end)
 
     trackConn(Players.PlayerRemoving:Connect(function(plr)
-        if flingTargetPlayer == plr then flingTargetPlayer = nil; stopFlingLoop(true) end
+        if flingTargetPlayer == plr then
+            flingTargetPlayer = nil
+            clearTextboxControl(flingTargetTextbox)
+            stopFlingLoop(true)
+        end
     end))
 end
 
@@ -2422,7 +2620,17 @@ do
         if not hrp then return end
 
         if state.disableVehicleFloatCallback then state.disableVehicleFloatCallback() end
-        moveCharacterDirect(hrp, hum, cf + Vector3.new(0, 3, 0))
+        if globalTeleportMethod == "Tween" then
+            cancelActiveTween("activeJitterTween")
+            local t = TweenService:Create(hrp, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingStyle.Out), { CFrame = cf + Vector3.new(0, 3, 0) })
+            state.activeMoveTween = t
+            t:Play()
+            t.Completed:Wait()
+            moveCharacterDirect(hrp, hum, cf + Vector3.new(0, 3, 0))
+        else
+            moveCharacterDirect(hrp, hum, cf + Vector3.new(0, 3, 0))
+        end
+
         isCoolingDown = true
         task.delay(1.5, function() isCoolingDown = false end)
     end
@@ -2474,10 +2682,10 @@ do
         local bestEntry = nil
         local bestScore = math.huge
         for name, info in pairs(weaponLocations) do
-            if not hasWeaponMatchingKeywords(info.kw) then
+            local allowed = (info.passId == nil) or ownsGamePass(info.passId)
+            if allowed and not hasWeaponMatchingKeywords(info.kw) then
                 local dist = (info.pos - hrp.Position).Magnitude
-                local hasPass = info.passId and ownsGamePass(info.passId) or false
-                local effectiveDist = (hasPass and dist <= 65) and (dist * 0.35) or dist
+                local effectiveDist = (info.passId and dist <= 65) and (dist * 0.35) or dist
                 if effectiveDist < bestScore then
                     bestScore = effectiveDist
                     bestEntry = { name = name, info = info }
